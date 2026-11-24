@@ -1,0 +1,496 @@
+using UnityEngine;
+
+// Movement half of ArenaSim: timers, brains, dash, steering, egg contacts and the rim.
+//
+// Spin convention: SpinDir +1 spins clockwise seen from above (sim x to the right, sim y up the screen),
+// which is a growing Unity yaw around +Y, the way EggView draws it. The spin kicks below follow from that.
+
+namespace EasterGame
+{
+    public sealed partial class ArenaSim
+    {
+        private const float MinMass = 0.05f;
+        private const float MinRadius = 0.05f;
+        /// <summary>Timers below this count as finished, so float rounding never costs a whole extra step.</summary>
+        private const float TimerEpsilon = 1e-5f;
+        /// <summary>Squared length below which a direction counts as zero.</summary>
+        private const float NearZeroSqr = 1e-6f;
+        private const float FacingMinSpeed = 0.5f;
+        private const float FacingMinSteer = 0.1f;
+
+        // ---- Small helpers ----
+
+        private static float MassOf(Egg egg)
+        {
+            return Mathf.Max(MinMass, egg.Stats.Mass);
+        }
+
+        private static float RadiusOf(Egg egg)
+        {
+            return Mathf.Max(MinRadius, egg.Stats.Radius);
+        }
+
+        private static float CountDown(float value, float dt)
+        {
+            value -= dt;
+            return value > TimerEpsilon ? value : 0f;
+        }
+
+        /// <summary>The vector turned a quarter turn counterclockwise.</summary>
+        private static Vector2 Perp(Vector2 v)
+        {
+            return new Vector2(-v.y, v.x);
+        }
+
+        private static Vector2 Sanitize(Vector2 v)
+        {
+            bool finite = !float.IsNaN(v.x) && !float.IsNaN(v.y) && !float.IsInfinity(v.x) && !float.IsInfinity(v.y);
+            return finite ? v : Vector2.zero;
+        }
+
+        private Vector2 ClampInsideRim(Vector2 position, float radius)
+        {
+            float limit = Mathf.Max(0f, config.ArenaRadius - radius);
+            float distance = position.magnitude;
+            if (distance <= limit)
+            {
+                return position;
+            }
+
+            return distance > 1e-5f ? position * (limit / distance) : Vector2.zero;
+        }
+
+        private static Vector2 InitialFacing(Vector2 position, Vector2 velocity)
+        {
+            float speed = velocity.magnitude;
+            if (speed > 0.01f)
+            {
+                return velocity / speed;
+            }
+
+            // Standing still: look toward the middle of the arena.
+            float distance = position.magnitude;
+            if (distance > 0.01f)
+            {
+                return -position / distance;
+            }
+
+            return new Vector2(0f, 1f);
+        }
+
+        // ---- Timers ----
+
+        private void CountDownTimers(float dt)
+        {
+            for (int i = 0; i < eggs.Count; i++)
+            {
+                Egg egg = eggs[i];
+                if (!egg.Alive)
+                {
+                    continue;
+                }
+
+                egg.PrevPosition = egg.Position;
+                egg.DashCooldownLeft = CountDown(egg.DashCooldownLeft, dt);
+                egg.DashTimeLeft = CountDown(egg.DashTimeLeft, dt);
+                egg.StunLeft = CountDown(egg.StunLeft, dt);
+                egg.DashBufferLeft = CountDown(egg.DashBufferLeft, dt);
+                egg.HurtGraceLeft = CountDown(egg.HurtGraceLeft, dt);
+                egg.SpawnGraceLeft = CountDown(egg.SpawnGraceLeft, dt);
+                egg.WallSlamCooldownLeft = CountDown(egg.WallSlamCooldownLeft, dt);
+                egg.WallEventCooldownLeft = CountDown(egg.WallEventCooldownLeft, dt);
+
+                egg.LaunchedTimeLeft = CountDown(egg.LaunchedTimeLeft, dt);
+                if (egg.LaunchedTimeLeft <= 0f)
+                {
+                    egg.Launcher = null;
+                }
+
+                if (egg.LastAttacker != null || egg.AttackerCredit != null)
+                {
+                    egg.AttackerTimeLeft = CountDown(egg.AttackerTimeLeft, dt);
+                    if (egg.AttackerTimeLeft <= 0f)
+                    {
+                        egg.LastAttacker = null;
+                        egg.AttackerCredit = null;
+                    }
+                }
+            }
+        }
+
+        // ---- Brains ----
+
+        private void RunBrains(float dt)
+        {
+            // Count is read every pass on purpose: a brain may spawn an egg, which then thinks this step too.
+            for (int i = 0; i < eggs.Count; i++)
+            {
+                Egg egg = eggs[i];
+                if (egg.Alive && egg.Brain != null)
+                {
+                    egg.Control = egg.Brain.Think(this, egg, dt);
+                }
+            }
+        }
+
+        // ---- Dash and movement ----
+
+        private void MoveEggs(float dt)
+        {
+            for (int i = 0; i < eggs.Count; i++)
+            {
+                Egg egg = eggs[i];
+                if (!egg.Alive)
+                {
+                    continue;
+                }
+
+                EggControl control = egg.Control;
+                Vector2 steer = Sanitize(control.Steer);
+                float steerLength = steer.magnitude;
+                if (steerLength > 1f)
+                {
+                    steer /= steerLength;
+                    steerLength = 1f;
+                }
+
+                if (control.Dash)
+                {
+                    RequestDash(egg, Sanitize(control.DashDir), steer);
+                    // The request is one-shot: when Brain is null (tests) it must not repeat every step.
+                    egg.Control.Dash = false;
+                }
+
+                TryStartDash(egg);
+
+                Vector2 velocity = egg.Velocity;
+                if (!egg.IsDashing)
+                {
+                    velocity = ApplySteering(egg, velocity, steer, dt);
+                    velocity -= egg.Position * (config.BowlPull * dt);
+                    velocity *= Mathf.Max(0f, 1f - config.Drag * dt);
+                    if (control.Windup > 0f)
+                    {
+                        velocity *= Mathf.Max(0f, 1f - config.WindupBrake * dt);
+                    }
+
+                    velocity = ApplyOverspeedDrag(egg, velocity, dt);
+                }
+
+                egg.Velocity = velocity;
+                egg.Position += velocity * dt;
+                UpdateFacing(egg, steer, steerLength);
+            }
+        }
+
+        /// <summary>Remember a dash request with its direction: DashDir, else Steer, else Facing.</summary>
+        private void RequestDash(Egg egg, Vector2 dashDir, Vector2 steer)
+        {
+            if (!egg.CanDash)
+            {
+                return;
+            }
+
+            Vector2 direction = dashDir;
+            if (direction.sqrMagnitude < NearZeroSqr)
+            {
+                direction = steer;
+            }
+
+            if (direction.sqrMagnitude < NearZeroSqr)
+            {
+                direction = egg.Facing;
+            }
+
+            if (direction.sqrMagnitude < NearZeroSqr)
+            {
+                direction = new Vector2(0f, 1f);
+            }
+
+            egg.BufferedDashDir = direction.normalized;
+            // At least long enough to be used in this very step, even with a zero DashBuffer.
+            egg.DashBufferLeft = Mathf.Max(config.DashBuffer, TimerEpsilon * 2f);
+        }
+
+        private void TryStartDash(Egg egg)
+        {
+            if (egg.DashBufferLeft <= 0f || egg.DashCooldownLeft > 0f || !egg.CanDash)
+            {
+                return;
+            }
+
+            Vector2 direction = egg.BufferedDashDir;
+            egg.DashBufferLeft = 0f;
+            egg.DashTimeLeft = Mathf.Max(0f, egg.Stats.DashDuration);
+            egg.DashCooldownLeft = Mathf.Max(0f, egg.Stats.DashCooldown);
+
+            // Never slower than DashSpeed along the dash, but keep extra speed the egg already had that way.
+            float along = Vector2.Dot(egg.Velocity, direction);
+            egg.Velocity = direction * Mathf.Max(egg.Stats.DashSpeed, along);
+            egg.Facing = direction;
+
+            DashEvent dash;
+            dash.Egg = egg;
+            dash.Position = egg.Position;
+            dash.Direction = direction;
+            EnqueueDash(dash);
+        }
+
+        /// <summary>
+        /// Steering acceleration (weaker while stunned). Steering may turn the egg at any speed, but never
+        /// pushes it faster than the larger of Stats.MaxSpeed and the speed it already had.
+        /// </summary>
+        private Vector2 ApplySteering(Egg egg, Vector2 velocity, Vector2 steer, float dt)
+        {
+            if (egg.StunLeft > 0f)
+            {
+                steer *= Mathf.Max(0f, config.StunSteerMult);
+            }
+
+            if (steer.sqrMagnitude <= 0f)
+            {
+                return velocity;
+            }
+
+            float speedBefore = velocity.magnitude;
+            Vector2 next = velocity + steer * (Mathf.Max(0f, egg.Stats.Acceleration) * dt);
+            float limit = Mathf.Max(Mathf.Max(0f, egg.Stats.MaxSpeed), speedBefore);
+            float speedAfter = next.magnitude;
+            if (speedAfter > limit && speedAfter > 0f)
+            {
+                next *= limit / speedAfter;
+            }
+
+            return next;
+        }
+
+        /// <summary>The part of the speed above Stats.MaxSpeed decays by OverspeedDrag per second.</summary>
+        private Vector2 ApplyOverspeedDrag(Egg egg, Vector2 velocity, float dt)
+        {
+            float maxSpeed = Mathf.Max(0f, egg.Stats.MaxSpeed);
+            float speed = velocity.magnitude;
+            if (speed <= maxSpeed || speed <= 0f)
+            {
+                return velocity;
+            }
+
+            float excess = (speed - maxSpeed) * Mathf.Max(0f, 1f - config.OverspeedDrag * dt);
+            return velocity * ((maxSpeed + excess) / speed);
+        }
+
+        private static void UpdateFacing(Egg egg, Vector2 steer, float steerLength)
+        {
+            float speed = egg.Velocity.magnitude;
+            if (speed > FacingMinSpeed)
+            {
+                egg.Facing = egg.Velocity / speed;
+            }
+            else if (steerLength > FacingMinSteer)
+            {
+                egg.Facing = steer / steerLength;
+            }
+        }
+
+        // ---- Egg against egg ----
+
+        /// <summary>First contact pass: separation, bounce, spin kick and damage for every touching pair.</summary>
+        private void CollideEggs()
+        {
+            int count = eggs.Count;
+            for (int i = 0; i < count; i++)
+            {
+                Egg a = eggs[i];
+                if (!a.Alive)
+                {
+                    continue;
+                }
+
+                for (int j = i + 1; j < count; j++)
+                {
+                    Egg b = eggs[j];
+                    if (!b.Alive)
+                    {
+                        continue;
+                    }
+
+                    CollidePair(a, b);
+                    if (!a.Alive)
+                    {
+                        // Crushed: it takes part in nothing else this step.
+                        break;
+                    }
+                }
+            }
+        }
+
+        private void CollidePair(Egg a, Egg b)
+        {
+            float radiusA = RadiusOf(a);
+            float radiusB = RadiusOf(b);
+            float reach = radiusA + radiusB;
+            Vector2 delta = b.Position - a.Position;
+            float distanceSqr = delta.sqrMagnitude;
+            if (distanceSqr >= reach * reach)
+            {
+                return;
+            }
+
+            float distance = Mathf.Sqrt(distanceSqr);
+            Vector2 normal = distance > 1e-5f ? delta / distance : new Vector2(1f, 0f);
+            float inverseA = 1f / MassOf(a);
+            float inverseB = 1f / MassOf(b);
+            float inverseSum = inverseA + inverseB;
+
+            // Push apart along the normal so they just touch. The lighter egg moves more.
+            float penetration = reach - distance;
+            a.Position -= normal * (penetration * inverseA / inverseSum);
+            b.Position += normal * (penetration * inverseB / inverseSum);
+
+            float closing = Vector2.Dot(a.Velocity - b.Velocity, normal);
+            if (closing <= 0f)
+            {
+                return;
+            }
+
+            Vector2 velocityA = a.Velocity;
+            Vector2 velocityB = b.Velocity;
+
+            // Bounce: impulse along the normal with restitution, split by inverse mass.
+            float impulse = (1f + Mathf.Max(0f, config.EggRestitution)) * closing / inverseSum;
+            a.Velocity -= normal * (impulse * inverseA);
+            b.Velocity += normal * (impulse * inverseB);
+
+            if (closing >= config.SpinKickMinSpeed)
+            {
+                ApplySpinKick(a, b, normal, impulse, radiusA, radiusB, inverseA, inverseB);
+            }
+
+            ResolveImpact(a, b, normal, velocityA, velocityB, closing, radiusA);
+        }
+
+        /// <summary>
+        /// The Beyblade deflection. Spinning surfaces slide past each other at the contact, and friction pushes
+        /// the two eggs sideways in opposite directions. Same spin directions kick hardest, opposite spins on
+        /// equal sizes cancel. The kick is a share of the normal impulse, capped at SpinKickCap m/s per egg.
+        /// </summary>
+        private void ApplySpinKick(Egg a, Egg b, Vector2 normal, float impulse, float radiusA, float radiusB, float inverseA, float inverseB)
+        {
+            float spin = a.SpinDir * radiusA + b.SpinDir * radiusB;
+            if (spin == 0f || config.SpinKick <= 0f)
+            {
+                return;
+            }
+
+            float strength = Mathf.Abs(spin) / (radiusA + radiusB);
+            float kick = config.SpinKick * impulse * strength;
+            float cap = Mathf.Max(0f, config.SpinKickCap);
+            float largestInverse = Mathf.Max(inverseA, inverseB);
+            if (kick * largestInverse > cap)
+            {
+                kick = cap / largestInverse;
+            }
+
+            // Clockwise spin: A's surface at the contact slides along -Perp(normal), dragging B with it.
+            Vector2 tangent = Perp(normal) * (spin > 0f ? -1f : 1f);
+            b.Velocity += tangent * (kick * inverseB);
+            a.Velocity -= tangent * (kick * inverseA);
+        }
+
+        /// <summary>Second contact pass: positions only, to undo overlaps left by the first pass and the rim.</summary>
+        private void SeparateEggs()
+        {
+            int count = eggs.Count;
+            for (int i = 0; i < count; i++)
+            {
+                Egg a = eggs[i];
+                if (!a.Alive)
+                {
+                    continue;
+                }
+
+                for (int j = i + 1; j < count; j++)
+                {
+                    Egg b = eggs[j];
+                    if (!b.Alive)
+                    {
+                        continue;
+                    }
+
+                    float reach = RadiusOf(a) + RadiusOf(b);
+                    Vector2 delta = b.Position - a.Position;
+                    float distanceSqr = delta.sqrMagnitude;
+                    if (distanceSqr >= reach * reach)
+                    {
+                        continue;
+                    }
+
+                    float distance = Mathf.Sqrt(distanceSqr);
+                    Vector2 normal = distance > 1e-5f ? delta / distance : new Vector2(1f, 0f);
+                    float inverseA = 1f / MassOf(a);
+                    float inverseB = 1f / MassOf(b);
+                    float inverseSum = inverseA + inverseB;
+                    float penetration = reach - distance;
+                    a.Position -= normal * (penetration * inverseA / inverseSum);
+                    b.Position += normal * (penetration * inverseB / inverseSum);
+                }
+            }
+        }
+
+        // ---- The rim ----
+
+        /// <summary>
+        /// Keep every egg center within ArenaRadius minus its radius. On the first pass an egg moving outward
+        /// bounces with RimRestitution, gets the rim spin kick and may take wall slam damage. The second pass
+        /// only clamps and removes any outward speed.
+        /// </summary>
+        private void ContainInRim(bool firstPass)
+        {
+            float arenaRadius = Mathf.Max(0f, config.ArenaRadius);
+            for (int i = 0; i < eggs.Count; i++)
+            {
+                Egg egg = eggs[i];
+                if (!egg.Alive)
+                {
+                    continue;
+                }
+
+                float limit = Mathf.Max(0f, arenaRadius - RadiusOf(egg));
+                float distance = egg.Position.magnitude;
+                if (distance <= limit)
+                {
+                    continue;
+                }
+
+                Vector2 outward = distance > 1e-5f ? egg.Position / distance : new Vector2(1f, 0f);
+                egg.Position = outward * limit;
+
+                float outSpeed = Vector2.Dot(egg.Velocity, outward);
+                if (outSpeed <= 0f)
+                {
+                    continue;
+                }
+
+                if (!firstPass)
+                {
+                    egg.Velocity -= outward * outSpeed;
+                    continue;
+                }
+
+                egg.Velocity -= outward * ((1f + Mathf.Max(0f, config.RimRestitution)) * outSpeed);
+
+                if (outSpeed >= config.SpinKickMinSpeed)
+                {
+                    // The spinning surface slides along the rim and friction pushes the egg the other way:
+                    // a clockwise egg touching the rim moves along +Perp(outward).
+                    float kick = Mathf.Min(config.RimSpinKick * outSpeed, Mathf.Max(0f, config.SpinKickCap));
+                    if (kick > 0f)
+                    {
+                        egg.Velocity += Perp(outward) * (kick * egg.SpinDir);
+                    }
+                }
+
+                ResolveWallHit(egg, outward, outSpeed, arenaRadius);
+            }
+        }
+    }
+}
