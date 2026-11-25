@@ -4,15 +4,22 @@ namespace EasterGame
     /// Every number the game loop uses, in one place. They are plain static fields (not constants) so a
     /// script or a debug tool can change them while the game runs. Seconds are real time unless noted.
     /// Enemy strength comes from EggPresets and is scaled per wave with the multipliers below.
+    /// The exceptions are the numbers that award points or bound an anti-cheat rule: those are constants, so
+    /// they live in the compiled code and a memory editor cannot raise a reward together with its limit.
     /// </summary>
     public static class GameTuning
     {
         // ---- Text shown to the player ----
 
-        /// <summary>Placeholder name of the game. Change it here.</summary>
+        /// <summary>Name of the game. It is shown as text only when the logo texture is missing.</summary>
         public const string GameTitle = "EGG CRUSH";
         public const string Tagline = "Crush the other easter eggs";
-        public const string BestScoreKey = "EasterGame.BestScore";
+
+        /// <summary>
+        /// PlayerPrefs key of the saved best score. The value is text with a checksum (see SaveCodec). The key of
+        /// the first release, "EasterGame.BestScore", held a plain number and is no longer read.
+        /// </summary>
+        public const string BestScoreKey = "EasterGame.Best";
 
         // ---- Flow ----
 
@@ -34,8 +41,8 @@ namespace EasterGame
         /// <summary>Card clicks and number keys are ignored this long after the upgrade cards open.</summary>
         public static float PickInputDelay = 0.35f;
 
-        /// <summary>Points for clearing a wave, multiplied by the wave number.</summary>
-        public static int WaveClearBonusPerWave = 25;
+        /// <summary>Points for clearing a wave, multiplied by the wave number. A constant: it also bounds the score check.</summary>
+        public const int WaveClearBonusPerWave = 25;
 
         // ---- Waves ----
 
@@ -57,8 +64,11 @@ namespace EasterGame
         /// <summary>Eggs appear this far inside the rim (beyond their own radius).</summary>
         public static float SpawnMargin = 0.05f;
 
-        /// <summary>New enemies stay at least this far from the player, when there is room.</summary>
-        public static float SpawnMinPlayerDistance = 4.5f;
+        /// <summary>
+        /// New enemies stay at least this far from the player, center to center, when there is room. The eggs are
+        /// large (the player is 0.9 and a tank 1.2), so this keeps a clear gap of several egg widths.
+        /// </summary>
+        public static float SpawnMinPlayerDistance = 5f;
 
         /// <summary>How many random rim spots to try per spawn.</summary>
         public static int SpawnAttempts = 12;
@@ -99,5 +109,54 @@ namespace EasterGame
         /// <summary>The pale damage trail waits this long, then drains at BarTrailDrain (fraction per second).</summary>
         public static float BarTrailDelay = 0.35f;
         public static float BarTrailDrain = 0.7f;
+
+        /// <summary>A button press on screen that the player brain has not taken after this long is dropped.</summary>
+        public static float HudRequestLifetime = 0.4f;
+
+        // ---- Audio ----
+
+        /// <summary>Volume of all sound effects (the SOUND switch turns them off).</summary>
+        public static float SfxVolume = 1f;
+
+        /// <summary>Volume of the music loop (the MUSIC switch turns it off), and the share it keeps while ducked.</summary>
+        public static float MusicVolume = 0.5f;
+        public static float MusicDuckFactor = 0.35f;
+        public static float MusicFadeInSeconds = 2f;
+        public static float MusicFadeOutSeconds = 0.4f;
+
+        /// <summary>The wet splat follows the crack by this many seconds.</summary>
+        public static float SplatDelay = 0.045f;
+
+        /// <summary>Smallest gap between two sounds of the same kind, so a pile-up does not machine-gun.</summary>
+        public static float HitMinInterval = 0.05f;
+        public static float AbilityHitMinInterval = 0.06f;
+        public static float WallMinInterval = 0.1f;
+        public static float HurtMinInterval = 0.25f;
+        public static float HealMinInterval = 0.12f;
+        public static float WarnMinInterval = 0.2f;
+
+        /// <summary>Crushes within this many seconds of each other raise the pitch a little (a crunchy streak).</summary>
+        public static float CrushStreakWindow = 1f;
+
+        // ---- Anti-cheat (see the Security folder) ----
+
+        /// <summary>How often a running game checks the numbers of the run, in seconds.</summary>
+        public static float VerifyInterval = 0.5f;
+
+        /// <summary>
+        /// The clock check: game seconds per real second that count as too fast, the window it is judged in, and the
+        /// total too fast time that flags. Constants, because they are the limits of a check (ClockGuard reads them as such).
+        /// </summary>
+        public const float ClockMaxRatio = 1.3f;
+        public const float ClockWindowSeconds = 1f;
+        public const float ClockStrikeSeconds = 4f;
+
+        /// <summary>
+        /// No wave can be cleared faster than this many seconds of game time. Keep it below WaveIntroDelay plus
+        /// WaveClearBeat, which every wave takes whatever the player does, or an honest run could be flagged.
+        /// A test holds the two apart. The quickest wave in an automatic play test measured 4.6 seconds.
+        /// A constant, because it is the limit of a check.
+        /// </summary>
+        public const float MinSecondsPerWave = 2f;
     }
 }

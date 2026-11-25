@@ -287,6 +287,117 @@ namespace EasterGame.Tests
             Assert.AreEqual(0, sim.AliveCount(Team.Player));
         }
 
+        [Test]
+        public void AbsurdStatsAndControls_NeverLeaveNonFiniteState()
+        {
+            ArenaSim sim = new ArenaSim(new ArenaConfig());
+
+            EggStats broken = SimTestUtil.AbilityStats();
+            broken.Mass = float.NaN;
+            broken.Radius = -1f;
+            broken.MaxSpeed = float.PositiveInfinity;
+            broken.Acceleration = float.NaN;
+            broken.DashSpeed = float.PositiveInfinity;
+            broken.DashDuration = float.NaN;
+            broken.DashCooldown = -5f;
+            broken.ImpactDamage = float.NaN;
+            broken.MaxShell = float.NaN;
+            broken.AbilityRadius = float.PositiveInfinity;
+            broken.AbilityDamage = float.NaN;
+            broken.WallSlamTaken = float.NaN;
+            broken.HealOnCrush = float.PositiveInfinity;
+            broken.CrushShockwaveRadius = float.NaN;
+
+            EggStats extreme = SimTestUtil.AbilityStats();
+            extreme.Mass = 0f;
+            extreme.Radius = 0f;
+            extreme.MaxShell = float.PositiveInfinity;
+            extreme.DashSpeed = 1e30f;
+            extreme.DashCooldown = float.NegativeInfinity;
+            extreme.AbilityCooldown = float.PositiveInfinity;
+            extreme.ImpactDamage = 1e30f;
+            extreme.AbilityDamage = 1e30f;
+
+            EggStats giant = SimTestUtil.Stats();
+            giant.Mass = float.PositiveInfinity;
+            giant.Radius = float.PositiveInfinity;
+            giant.MaxSpeed = -3f;
+
+            sim.Spawn(EggKind.Player, Team.Player, broken, new Vector2(1f, 1f), new Vector2(float.NaN, 3f), new AbsurdBrain(0), 1);
+            sim.Spawn(EggKind.Chaser, Team.Enemy, extreme, new Vector2(-1f, 0f), new Vector2(1e30f, -1e30f), new AbsurdBrain(1), -1);
+            sim.Spawn(EggKind.Tank, Team.Enemy, giant, new Vector2(float.PositiveInfinity, 0f), Vector2.zero, new AbsurdBrain(2), 1);
+            sim.Spawn(EggKind.Chaser, Team.Enemy, EggPresets.Chaser(), new Vector2(0f, -2f), Vector2.zero, new ChaseBrain(Team.Player), 1);
+            sim.Spawn(EggKind.Player, Team.Player, EggPresets.Player(), new Vector2(2f, -2f), Vector2.zero, new AbsurdBrain(3), 1);
+
+            for (int step = 1; step <= 300; step++)
+            {
+                sim.Step();
+                for (int i = 0; i < sim.Eggs.Count; i++)
+                {
+                    Egg egg = sim.Eggs[i];
+                    if (!Finite(egg.Position.x) || !Finite(egg.Position.y) || !Finite(egg.Velocity.x) || !Finite(egg.Velocity.y)
+                        || !Finite(egg.Shell) || !Finite(egg.Facing.x) || !Finite(egg.Facing.y) || !(egg.Facing.sqrMagnitude > 0.5f)
+                        || !Finite(egg.AbilityAngle))
+                    {
+                        Assert.Fail("Egg " + egg.Id + " has a broken number after step " + step + ": p " + egg.Position + " v " + egg.Velocity
+                            + " shell " + egg.Shell + " facing " + egg.Facing + " angle " + egg.AbilityAngle);
+                    }
+                }
+            }
+        }
+
+        private static bool Finite(float value)
+        {
+            return !float.IsNaN(value) && !float.IsInfinity(value);
+        }
+
+        /// <summary>Feeds the sim every kind of broken control, in a fixed rotation.</summary>
+        private sealed class AbsurdBrain : IEggBrain
+        {
+            private readonly int seed;
+            private int calls;
+
+            public AbsurdBrain(int seed)
+            {
+                this.seed = seed;
+            }
+
+            public EggControl Think(IArenaSim sim, Egg self, float dt)
+            {
+                calls++;
+                int turn = calls + seed;
+                EggControl control = new EggControl();
+                switch (turn % 5)
+                {
+                    case 0:
+                        control.Steer = new Vector2(float.NaN, 1f);
+                        control.DashDir = new Vector2(float.PositiveInfinity, 0f);
+                        break;
+                    case 1:
+                        control.Steer = new Vector2(float.PositiveInfinity, float.NegativeInfinity);
+                        control.DashDir = new Vector2(1e30f, -1e30f);
+                        control.Windup = float.NaN;
+                        break;
+                    case 2:
+                        control.Steer = new Vector2(1e30f, 1e30f);
+                        control.DashDir = new Vector2(float.NaN, float.NaN);
+                        control.Windup = float.PositiveInfinity;
+                        break;
+                    case 3:
+                        control.Steer = new Vector2(-1e-30f, 1e-30f);
+                        control.Windup = -1f;
+                        break;
+                    default:
+                        control.Steer = new Vector2(0.3f, -0.7f);
+                        break;
+                }
+
+                control.Dash = turn % 7 == 0;
+                control.Ability = turn % 11 == 0;
+                return control;
+            }
+        }
+
         private sealed class RecordingBrain : IEggBrain
         {
             private readonly List<int> calls;

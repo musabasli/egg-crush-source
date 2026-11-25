@@ -20,7 +20,10 @@ namespace EasterGame
         public readonly string Name;
         public readonly BrainType Brain;
 
-        /// <summary>Points for crushing one.</summary>
+        /// <summary>
+        /// Points for crushing one, for showing and for tests. The game awards EnemyKinds.ScoreFor, which gives the same
+        /// number from a constant, so editing this field in memory changes nothing.
+        /// </summary>
         public readonly int Score;
 
         /// <summary>How much of a wave's budget one egg of this kind uses.</summary>
@@ -106,16 +109,22 @@ namespace EasterGame
     /// <summary>The table of enemy kinds.</summary>
     public static class EnemyKinds
     {
+        // Points per crush. Compile-time constants (anti-cheat): the points awarded and the score check in
+        // Plausibility both come from here, from the compiled code, not from memory a cheat engine can edit.
+        public const int ChaserScore = 10;
+        public const int ChargerScore = 25;
+        public const int TankScore = 60;
+
         // Chasers fill whatever budget is left, so they have no practical cap. Chargers start with one per wave
         // and gain one every two waves. Tanks start with one and gain one every three waves.
         public static readonly EnemyKind Chaser = new EnemyKind(
-            EggKind.Chaser, "Chaser", BrainType.Chaser, 10, 1, 1, 5f, 99, 1, Palette.EnemyPink, Palette.EnemyMint);
+            EggKind.Chaser, "Chaser", BrainType.Chaser, ChaserScore, 1, 1, 5f, 99, 1, Palette.EnemyPink, Palette.EnemyMint);
 
         public static readonly EnemyKind Charger = new EnemyKind(
-            EggKind.Charger, "Charger", BrainType.Charger, 25, 2, 3, 3f, 1, 2, Palette.EnemyOrange, Palette.HeroYellow);
+            EggKind.Charger, "Charger", BrainType.Charger, ChargerScore, 2, 3, 3f, 1, 2, Palette.EnemyOrange, Palette.HeroYellow);
 
         public static readonly EnemyKind Tank = new EnemyKind(
-            EggKind.Tank, "Tank", BrainType.Tank, 60, 4, 5, 1.5f, 1, 3, Palette.EnemyPurple, Palette.EnemyPurple);
+            EggKind.Tank, "Tank", BrainType.Tank, TankScore, 4, 5, 1.5f, 1, 3, Palette.EnemyPurple, Palette.EnemyPurple);
 
         /// <summary>All enemy kinds, cheapest first.</summary>
         public static readonly EnemyKind[] All = { Chaser, Charger, Tank };
@@ -127,6 +136,17 @@ namespace EasterGame
                 case EggKind.Charger: return Charger;
                 case EggKind.Tank: return Tank;
                 default: return Chaser;
+            }
+        }
+
+        /// <summary>Points for crushing an egg of this kind, from the constants above (the same kinds as For).</summary>
+        public static int ScoreFor(EggKind kind)
+        {
+            switch (kind)
+            {
+                case EggKind.Charger: return ChargerScore;
+                case EggKind.Tank: return TankScore;
+                default: return ChaserScore;
             }
         }
     }

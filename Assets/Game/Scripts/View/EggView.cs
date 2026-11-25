@@ -3,9 +3,10 @@ using UnityEngine;
 namespace EasterGame
 {
     /// <summary>
-    /// The picture of one egg: a spinning, wobbling, leaning egg-on-a-peg with a painted face that
-    /// stays turned toward the camera while the shell spins, cracks that grow as the shell drops,
-    /// squash and stretch, a white hit flash, a blob shadow and the charger's warning lane.
+    /// The picture of one egg: a classic egg shape that stands on its rounded base, leans back to show its long
+    /// axis, spins and wobbles, with a painted face that stays turned toward the camera while the shell spins,
+    /// cracks that grow as the shell drops, squash and stretch, a white hit flash, a blob shadow, the charger's
+    /// warning lane and the three-stage spin effect (see SpinFx). The swinging egg leans toward its hammer.
     /// Views are pooled: Bind attaches one to an egg, Release puts it back.
     /// </summary>
     public sealed class EggView
@@ -21,7 +22,6 @@ namespace EasterGame
         private readonly Transform face;
         private readonly Transform shadow;
         private readonly Transform lane;
-        private readonly Transform ribbon;
         private readonly Transform halo;
         private readonly Transform[] haloStars = new Transform[3];
         private readonly MeshRenderer[] haloRenderers = new MeshRenderer[3];
@@ -29,11 +29,11 @@ namespace EasterGame
         private readonly MeshRenderer crackRenderer;
         private readonly MeshRenderer faceRenderer;
         private readonly MeshRenderer laneRenderer;
-        private readonly MeshRenderer ribbonRenderer;
         private readonly Material laneMaterial;
-        private readonly Material ribbonMaterial;
+        private readonly SpinFx spinFx;
+        private readonly int rendererCount;
 
-        private Material bodyMat;
+        private BodyLook look;
         private Material currentBody;
         private Color boundTint;
         private bool tintBound;
@@ -52,14 +52,15 @@ namespace EasterGame
         private float faceYaw = 180f;
         private Vector2 lean;
         private Vector2 aim = new Vector2(0f, 1f);
+        private Vector2 abilityDir = new Vector2(1f, 0f);
+        private float abilityLean;
         private int crackStage = -1;
         private int faceIndex = -1;
         private bool laneShown;
-        private bool ribbonShown;
         private bool haloShown;
-        private float ribbonSpin;
+        private SpinInput spinInput;
 
-        public EggView(Transform parent, ViewAssets assets, ArenaView arena, CrushFx fx, IArenaSim sim)
+        public EggView(Transform parent, ViewAssets assets, ArenaView arena, CrushFx fx, SparkField sparks, IArenaSim sim)
         {
             this.assets = assets;
             this.arena = arena;
@@ -83,15 +84,6 @@ namespace EasterGame
             face = ViewAssets.NewChild(frame, "Face");
             faceRenderer = ViewAssets.AddMesh(face, assets.FaceMesh, assets.Faces[0]);
 
-            // The spin streaks: a translucent band round the lower body that turns faster than the shell.
-            ribbon = ViewAssets.NewChild(frame, "Ribbon");
-            ribbonMaterial = GameMaterials.Create(GameMaterials.UnlitTransparent, Palette.Neutral, assets.StreakTexture);
-            ribbonMaterial.renderQueue = 3003;
-            ribbonMaterial.SetFloat("_Cull", 0f);
-            assets.Own(ribbonMaterial);
-            ribbonRenderer = ViewAssets.AddMesh(ribbon, assets.RibbonMesh, ribbonMaterial);
-            ribbonRenderer.enabled = false;
-
             // Dizzy stars that circle the top of a nearly crushed or stunned egg.
             halo = ViewAssets.NewChild(container.transform, "Halo");
             for (int i = 0; i < haloStars.Length; i++)
@@ -111,11 +103,20 @@ namespace EasterGame
             laneRenderer = ViewAssets.AddMesh(lane, assets.LaneMesh, laneMaterial);
             laneRenderer.enabled = false;
 
+            spinFx = new SpinFx(assets, container.transform, frame, sparks, fx);
+            rendererCount = container.GetComponentsInChildren<MeshRenderer>(true).Length;
+
             container.SetActive(false);
         }
 
         /// <summary>The egg this view shows, or null while it sits in the pool.</summary>
         public Egg Egg { get; private set; }
+
+        /// <summary>How many mesh renderers this view owns in all, effects included (the tests check it against the cap).</summary>
+        public int RendererCount
+        {
+            get { return rendererCount; }
+        }
 
         public void Bind(Egg egg)
         {
@@ -136,6 +137,7 @@ namespace EasterGame
             faceYaw = 180f;
             lean = Vector2.zero;
             aim = egg.Facing;
+            abilityLean = 0f;
             crackStage = -1;
             faceIndex = -1;
             currentBody = null;
@@ -143,13 +145,13 @@ namespace EasterGame
             laneShown = false;
             laneRenderer.enabled = false;
             crackRenderer.enabled = false;
-            ribbonShown = false;
-            ribbonRenderer.enabled = false;
             haloShown = false;
             for (int i = 0; i < haloRenderers.Length; i++)
             {
                 haloRenderers[i].enabled = false;
             }
+
+            spinFx.Reset();
         }
 
         public void Release()
@@ -162,7 +164,7 @@ namespace EasterGame
         public void OnHit(Vector2 normal, float intensity, bool damaged)
         {
             float it = Mathf.Clamp01(intensity);
-            squashYaw = YawOf(normal);
+            squashYaw = SpinMath.YawOf(normal);
             squash.Value = -Mathf.Lerp(ViewTuning.SquashMin, ViewTuning.SquashMax, it);
             squash.Velocity = 0f;
             hitHold = ViewTuning.HitHoldSeconds;
@@ -176,14 +178,14 @@ namespace EasterGame
         /// <summary>The egg started a dash: stretch out along it.</summary>
         public void OnDash(Vector2 direction)
         {
-            squashYaw = YawOf(direction);
+            squashYaw = SpinMath.YawOf(direction);
             squash.Value = ViewTuning.DashKickStretch;
             squash.Velocity = 0f;
             hitHold = 0f;
             dustTimer = 0f;
         }
 
-        /// <summary>A little happy pop (healed, launched).</summary>
+        /// <summary>A little happy pop (healed, launched, started a swing).</summary>
         public void Pulse(float strength)
         {
             pop.Velocity += ViewTuning.PulseKick * strength;
@@ -226,8 +228,17 @@ namespace EasterGame
             visualRadius = ViewEase.Damp(visualRadius, radius, ViewTuning.RadiusFollow, udt);
             pop.Step(1f, ViewTuning.PopStiffness, ViewTuning.PopDamping, udt);
 
+            // A swinging egg leans toward its hammer and whirls faster, and follows the hammer around.
+            bool swinging = e.IsUsingAbility;
+            abilityLean = ViewEase.Damp(abilityLean, swinging ? 1f : 0f, ViewTuning.AbilityLeanFollow, udt);
+            if (swinging)
+            {
+                abilityDir = new Vector2(Mathf.Cos(e.AbilityAngle), Mathf.Sin(e.AbilityAngle));
+            }
+
             // Spin: faster when the egg moves. Wobble: bigger and quicker as the shell drops.
-            spin += e.SpinDir * (ViewTuning.SpinBase + ViewTuning.SpinPerSpeed * speed) * dt;
+            float spinRate = (ViewTuning.SpinBase + ViewTuning.SpinPerSpeed * speed) * (1f + (ViewTuning.AbilitySpinMult - 1f) * abilityLean);
+            spin += e.SpinDir * spinRate * dt;
             if (spin > 360f || spin < -360f)
             {
                 spin = Mathf.Repeat(spin, 360f);
@@ -242,11 +253,13 @@ namespace EasterGame
             wobblePhase += (ViewTuning.WobbleFreqMin + low * ViewTuning.WobbleFreqExtra) * Mathf.PI * 2f * dt;
             Quaternion wobble = Quaternion.AngleAxis(wobbleAmp, new Vector3(Mathf.Cos(wobblePhase), 0f, Mathf.Sin(wobblePhase)));
 
-            // Lean into the direction of travel, like a top that is being pushed.
-            Vector2 leanTarget = Vector2.zero;
+            // Lean into the direction of travel, like a top that is being pushed (far more in a dash),
+            // and toward the hammer while swinging.
+            float leanMax = Mathf.Lerp(ViewTuning.LeanMaxDeg, ViewTuning.DashLeanDeg, spinFx.DashLevel);
+            Vector2 leanTarget = abilityDir * (ViewTuning.AbilityLeanDeg * abilityLean);
             if (speed > 0.05f)
             {
-                leanTarget = (vel / speed) * (ViewTuning.LeanMaxDeg * Mathf.Clamp01(speed / ViewTuning.LeanSpeedRef));
+                leanTarget += (vel / speed) * (leanMax * Mathf.Clamp01(speed / ViewTuning.LeanSpeedRef));
             }
 
             lean = Vector2.Lerp(lean, leanTarget, 1f - Mathf.Exp(-ViewTuning.LeanFollow * udt));
@@ -270,12 +283,12 @@ namespace EasterGame
                 if (windup > ViewTuning.WindupMin)
                 {
                     squashTarget = -ViewTuning.WindupSquash * windup;
-                    squashYaw = YawOf(aim);
+                    squashYaw = SpinMath.YawOf(aim);
                 }
                 else if (e.IsDashing || e.IsLaunched)
                 {
                     squashTarget = ViewTuning.DashStretch;
-                    squashYaw = Mathf.LerpAngle(squashYaw, YawOf(speed > 0.5f ? vel : e.Facing), ViewTuning.DashYawBlend);
+                    squashYaw = Mathf.LerpAngle(squashYaw, SpinMath.YawOf(speed > 0.5f ? vel : e.Facing), ViewTuning.DashYawBlend);
                 }
             }
 
@@ -284,7 +297,7 @@ namespace EasterGame
             float breathe = 1f + Mathf.Sin(animTime * Mathf.PI) * ViewTuning.Breathe;
             float across = 1f - a * ViewTuning.SquashVolume;
 
-            // Place everything.
+            // Place everything. The egg's rounded base is lifted just enough that a tilted egg rests on the floor.
             Vector3 pos = SimMath.ToWorld(p, floorY);
             if (windup > ViewTuning.WindupMin)
             {
@@ -293,23 +306,42 @@ namespace EasterGame
                 pos.z += Mathf.Cos(animTime * ViewTuning.WindupJitterHzZ) * jitter;
             }
 
-            float size = visualRadius * Mathf.Max(0f, pop.Value);
-            root.position = pos;
-            root.rotation = Quaternion.Euler(ViewTuning.ViewTiltDeg, 0f, 0f)
+            float size = visualRadius * Mathf.Max(0f, pop.Value) * ViewTuning.EggVisualScale;
+            Quaternion rootRot = Quaternion.Euler(ViewTuning.ViewTiltDeg, 0f, 0f)
                 * Quaternion.FromToRotation(Vector3.up, arena.NormalAt(p))
                 * leanRot
                 * wobble;
+            Vector3 upAxis = rootRot * Vector3.up;
+            pos.y += MeshFactory.RestLift(upAxis.y) * size;
+            root.SetPositionAndRotation(pos, rootRot);
             root.localScale = new Vector3(size, size, size);
             frame.localRotation = Quaternion.Euler(0f, squashYaw, 0f);
-            frame.localScale = new Vector3(1f + a, across * breathe, across);
+            Vector3 frameScale = new Vector3(1f + a, across * breathe, across);
+            frame.localScale = frameScale;
             body.localRotation = Quaternion.Euler(0f, spin - squashYaw, 0f);
 
             UpdateFace(e, vel, speed, shell, windup, udt);
             UpdateLook(e, shell, windup);
-            UpdateRibbon(e, speed, dt);
-            UpdateHalo(e, shell, size, pos, cameraRotation);
+            UpdateHalo(e, shell, size, pos, rootRot, cameraRotation);
             UpdateShadow(p, floorY, size);
             UpdateLane(e, p, floorY, windup);
+
+            spinInput.Egg = e;
+            spinInput.IsPlayer = e.Team == Team.Player;
+            spinInput.Tint = e.Tint;
+            spinInput.Dt = dt;
+            spinInput.Speed = speed;
+            spinInput.Velocity = vel;
+            spinInput.Position = p;
+            spinInput.FloorY = floorY;
+            spinInput.FloorNormal = arena.NormalAt(p);
+            spinInput.RootPosition = pos;
+            spinInput.RootRotation = rootRot;
+            spinInput.Size = size;
+            spinInput.SquashYaw = squashYaw;
+            spinInput.FrameScale = frameScale;
+            spinInput.SpinSign = e.SpinDir >= 0 ? 1f : -1f;
+            spinFx.Tick(ref spinInput);
 
             // Dust behind a dashing or flying egg.
             if ((e.IsDashing || e.IsLaunched) && speed > ViewTuning.DustMinSpeed)
@@ -352,7 +384,7 @@ namespace EasterGame
             {
                 kind = FaceKind.Hurt;
             }
-            else if (e.Team != Team.Player || e.IsDashing || windup > ViewTuning.WindupMin)
+            else if (e.Team != Team.Player || e.IsDashing || e.IsUsingAbility || windup > ViewTuning.WindupMin)
             {
                 kind = FaceKind.Angry;
             }
@@ -399,8 +431,9 @@ namespace EasterGame
                 }
             }
 
-            // White flash when hit, red blink while a charger winds up, shell color otherwise.
-            Material wanted = bodyMat;
+            // White flash when hit, red blink while a charger winds up, otherwise the shell: sharp, or
+            // with its pattern smeared into streaks while the egg spins fast.
+            Material wanted = spinFx.Blur ? look.Blur : look.Sharp;
             if (flashTimer > 0f)
             {
                 wanted = assets.FlashWhite;
@@ -421,35 +454,7 @@ namespace EasterGame
             }
         }
 
-        private void UpdateRibbon(Egg e, float speed, float dt)
-        {
-            // The streaks fade in with speed, and are fully there during dashes and flights.
-            float visible = Mathf.Clamp01((speed - ViewTuning.RibbonMinSpeed) / Mathf.Max(0.01f, ViewTuning.RibbonSpeedRef - ViewTuning.RibbonMinSpeed));
-            if (e.IsDashing || e.IsLaunched)
-            {
-                visible = 1f;
-            }
-
-            float alpha = visible * ViewTuning.RibbonMaxAlpha;
-            bool on = alpha > 0.02f;
-            if (on != ribbonShown)
-            {
-                ribbonShown = on;
-                ribbonRenderer.enabled = on;
-            }
-
-            if (!on)
-            {
-                return;
-            }
-
-            float turn = ViewTuning.RibbonBaseSpin + (ViewTuning.SpinBase + ViewTuning.SpinPerSpeed * speed) * ViewTuning.RibbonSpeedMult;
-            ribbonSpin = Mathf.Repeat(ribbonSpin + e.SpinDir * turn * dt, 360f);
-            ribbon.localRotation = Quaternion.Euler(0f, ribbonSpin - squashYaw, 0f);
-            GameMaterials.SetColor(ribbonMaterial, Palette.WithAlpha(Palette.Neutral, alpha));
-        }
-
-        private void UpdateHalo(Egg e, float shell, float size, Vector3 rootPosition, Quaternion cameraRotation)
+        private void UpdateHalo(Egg e, float shell, float size, Vector3 rootPosition, Quaternion rootRotation, Quaternion cameraRotation)
         {
             bool on = e.IsStunned || shell < ViewTuning.DizzyBelow;
             if (on != haloShown)
@@ -466,7 +471,7 @@ namespace EasterGame
                 return;
             }
 
-            halo.position = rootPosition + Vector3.up * (size * ViewTuning.HaloHeight);
+            halo.position = rootPosition + rootRotation * Vector3.up * (size * ViewTuning.HaloHeight);
             float orbit = animTime * ViewTuning.HaloSpinDegPerSec * Mathf.Deg2Rad;
             float starSize = size * ViewTuning.HaloStarSize;
             for (int i = 0; i < haloStars.Length; i++)
@@ -540,7 +545,7 @@ namespace EasterGame
                 return;
             }
 
-            Egg target = sim.Player;
+            Egg target = sim != null ? sim.Player : null;
             if (target != null && target != e)
             {
                 Vector2 toTarget = target.Position - e.Position;
@@ -556,7 +561,8 @@ namespace EasterGame
             PatternKind pattern;
             Color accent;
             StyleFor(e.Kind, out pattern, out accent);
-            bodyMat = assets.BodyMaterial(e.Tint, pattern, accent);
+            look = assets.Body(e.Tint, pattern, accent);
+            spinFx.SetLook(look);
             boundTint = e.Tint;
             tintBound = true;
             currentBody = null;
@@ -588,12 +594,6 @@ namespace EasterGame
                     accent = Palette.EggWhite;
                     break;
             }
-        }
-
-        /// <summary>The yaw (degrees) that turns the frame's local X axis onto a direction on the arena plane.</summary>
-        private static float YawOf(Vector2 direction)
-        {
-            return Mathf.Atan2(-direction.y, direction.x) * Mathf.Rad2Deg;
         }
     }
 }

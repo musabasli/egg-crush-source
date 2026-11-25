@@ -26,13 +26,15 @@ namespace EasterGame
         [Tooltip("Random seed for waves and upgrades. Zero picks a new one every run.")]
         [SerializeField] private int seed = 0;
 
-        [Tooltip("Pause when the browser tab or window loses focus. Ignored inside the Unity editor.")]
+        [Tooltip("Pause and mute when the browser tab or window loses focus. Ignored inside the Unity editor.")]
         [SerializeField] private bool pauseOnFocusLoss = true;
 
         private ArenaSim sim;
         private ViewRoot view;
         private GameFlow flow;
         private bool wasRunning;
+        private bool built;
+        private bool appPaused;
 
         /// <summary>The running game, for debugging and automated checks.</summary>
         public static GameRunner Instance { get; private set; }
@@ -44,11 +46,19 @@ namespace EasterGame
 
         private void Awake()
         {
+            // Unity Web lets a page call any method by name. Building twice would throw the run away.
+            if (built)
+            {
+                return;
+            }
+
+            built = true;
             Instance = this;
             GameClock.Dt = 0f;
             GameClock.UnscaledDt = 0f;
             GameClock.SimRunning = false;
             GameClock.RunningFor = 0f;
+            HudInput.Reset();
 
             if (config == null)
             {
@@ -64,6 +74,13 @@ namespace EasterGame
 
         private void Update()
         {
+            if (flow == null)
+            {
+                return;
+            }
+
+            SyncAudioMute();
+
             float unscaled = Mathf.Min(Time.unscaledDeltaTime, 0.1f);
 
             flow.Tick(unscaled);
@@ -84,6 +101,7 @@ namespace EasterGame
 
         private void OnApplicationFocus(bool hasFocus)
         {
+            SyncAudioMute();
             if (!hasFocus)
             {
                 PauseForFocusLoss();
@@ -92,9 +110,29 @@ namespace EasterGame
 
         private void OnApplicationPause(bool isPaused)
         {
+            appPaused = isPaused;
+            SyncAudioMute();
             if (isPaused)
             {
                 PauseForFocusLoss();
+            }
+        }
+
+        /// <summary>
+        /// No sound while the game is not in front: mute at once when focus goes, and check again every
+        /// frame so a missed browser event can never leave the game silent.
+        /// </summary>
+        private void SyncAudioMute()
+        {
+            if (!pauseOnFocusLoss || Application.isEditor)
+            {
+                return;
+            }
+
+            bool shouldMute = appPaused || !Application.isFocused;
+            if (AudioListener.pause != shouldMute)
+            {
+                AudioListener.pause = shouldMute;
             }
         }
 
@@ -110,6 +148,12 @@ namespace EasterGame
 
         private void OnDestroy()
         {
+            if (flow != null)
+            {
+                flow.Dispose();
+                flow = null;
+            }
+
             if (Instance == this)
             {
                 Instance = null;

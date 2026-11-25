@@ -12,7 +12,7 @@ namespace EasterGame
             EggStats s = Baseline();
             s.MaxShell = 100f;
             s.Mass = 1f;
-            s.Radius = 0.7f;
+            s.Radius = 0.9f;
             s.MaxSpeed = 7.5f;
             s.Acceleration = 30f;
             s.ImpactDamage = 1f;
@@ -21,6 +21,10 @@ namespace EasterGame
             s.DashCooldown = 1f;
             s.DashDamageMult = 1.5f;
             s.WallSlamTaken = 0.35f;
+            // The Carrot Smash: one full hammer circle every 8 seconds.
+            s.AbilityCooldown = 8f;
+            s.AbilityRadius = 3.2f;
+            s.AbilityDamage = 45f;
             return s;
         }
 
@@ -30,7 +34,7 @@ namespace EasterGame
             EggStats s = Baseline();
             s.MaxShell = 30f;
             s.Mass = 0.8f;
-            s.Radius = 0.6f;
+            s.Radius = 0.78f;
             s.MaxSpeed = 5f;
             s.Acceleration = 14f;
             s.ImpactDamage = 0.8f;
@@ -43,7 +47,7 @@ namespace EasterGame
             EggStats s = Baseline();
             s.MaxShell = 45f;
             s.Mass = 1f;
-            s.Radius = 0.65f;
+            s.Radius = 0.85f;
             s.MaxSpeed = 4f;
             s.Acceleration = 12f;
             // A full charger dash into a slow player should cost roughly a fifth of a fresh shell.
@@ -62,7 +66,7 @@ namespace EasterGame
             EggStats s = Baseline();
             s.MaxShell = 110f;
             s.Mass = 2.5f;
-            s.Radius = 0.95f;
+            s.Radius = 1.2f;
             s.MaxSpeed = 3f;
             s.Acceleration = 8f;
             s.ImpactDamage = 1.2f;
@@ -88,7 +92,7 @@ namespace EasterGame
             EggStats s = new EggStats();
             s.MaxShell = 30f;
             s.Mass = 1f;
-            s.Radius = 0.6f;
+            s.Radius = 0.78f;
             s.MaxSpeed = 5f;
             s.Acceleration = 14f;
             s.ImpactDamage = 1f;

@@ -15,8 +15,14 @@ namespace EasterGame
         YolkSnack = 7,
         BigEgg = 8,
 
+        /// <summary>The Carrot Smash recharges faster.</summary>
+        QuickCarrot = 9,
+
+        /// <summary>The Carrot Smash reaches further and hits harder.</summary>
+        GiantCarrot = 10,
+
         /// <summary>The fallback: always available, repairs the shell.</summary>
-        GluePatch = 9
+        GluePatch = 11
     }
 
     /// <summary>Everything the pick screen needs to show one upgrade. The effect itself lives in UpgradeCatalog.Apply.</summary>
@@ -57,6 +63,8 @@ namespace EasterGame
                     case UpgradeId.YolkBlast: return Palette.Yolk;
                     case UpgradeId.YolkSnack: return Palette.EnemyPink;
                     case UpgradeId.BigEgg: return Palette.RimLavender;
+                    case UpgradeId.QuickCarrot: return Palette.AbilityTrail;
+                    case UpgradeId.GiantCarrot: return Palette.Carrot;
                     default: return Palette.Sky;
                 }
             }
@@ -69,13 +77,19 @@ namespace EasterGame
     /// </summary>
     public static class UpgradeCatalog
     {
-        public const int Count = 10;
+        public const int Count = 12;
 
         /// <summary>Dash cooldown never gets shorter than this.</summary>
         public const float DashCooldownFloor = 0.35f;
 
         /// <summary>The Big Egg upgrade stops growing the egg here.</summary>
         public const float RadiusCap = 1.2f;
+
+        /// <summary>The Carrot Smash never recharges faster than this many seconds.</summary>
+        public const float AbilityCooldownFloor = 3f;
+
+        /// <summary>The Giant Carrot upgrade stops growing the swing here.</summary>
+        public const float AbilityRadiusCap = 4.5f;
 
         public static readonly UpgradeDef[] All =
         {
@@ -88,6 +102,8 @@ namespace EasterGame
             new UpgradeDef(UpgradeId.YolkBlast, "Yolk Blast", "Crushing an egg sends out a shockwave", "BOOM", 3),
             new UpgradeDef(UpgradeId.YolkSnack, "Yolk Snack", "Heal 6 shell for every egg you crush", "YUM", 5),
             new UpgradeDef(UpgradeId.BigEgg, "Big Egg", "Bigger and heavier: size +12%", "BIG", 5),
+            new UpgradeDef(UpgradeId.QuickCarrot, "Quick Carrot", "Carrot Smash recharges 20% faster", "FAST", 5),
+            new UpgradeDef(UpgradeId.GiantCarrot, "Giant Carrot", "Carrot Smash reaches further and hits harder", "SMASH", 3),
             new UpgradeDef(UpgradeId.GluePatch, "Glue Patch", "Repair half of your shell now", "FIX", int.MaxValue)
         };
 
@@ -116,6 +132,10 @@ namespace EasterGame
                     return stats.DashSpeed > 0f;
                 case UpgradeId.BigEgg:
                     return stats.Radius < RadiusCap - 0.005f;
+                case UpgradeId.QuickCarrot:
+                    return stats.AbilityCooldown > AbilityCooldownFloor + 0.01f;
+                case UpgradeId.GiantCarrot:
+                    return stats.AbilityCooldown > 0f && stats.AbilityRadius < AbilityRadiusCap - 0.01f;
                 default:
                     return true;
             }
@@ -158,6 +178,21 @@ namespace EasterGame
                 case UpgradeId.BigEgg:
                     stats.Radius = Mathf.Min(RadiusCap, stats.Radius * 1.12f);
                     stats.Mass *= 1.1f;
+                    return 0f;
+                case UpgradeId.QuickCarrot:
+                    if (stats.AbilityCooldown > 0f)
+                    {
+                        stats.AbilityCooldown = Mathf.Max(AbilityCooldownFloor, stats.AbilityCooldown * 0.8f);
+                    }
+
+                    return 0f;
+                case UpgradeId.GiantCarrot:
+                    if (stats.AbilityCooldown > 0f)
+                    {
+                        stats.AbilityRadius = Mathf.Min(AbilityRadiusCap, stats.AbilityRadius * 1.15f);
+                        stats.AbilityDamage += 10f;
+                    }
+
                     return 0f;
                 case UpgradeId.GluePatch:
                     return stats.MaxShell * 0.5f;

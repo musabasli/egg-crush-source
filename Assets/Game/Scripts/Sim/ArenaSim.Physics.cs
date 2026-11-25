@@ -4,13 +4,25 @@ using UnityEngine;
 //
 // Spin convention: SpinDir +1 spins clockwise seen from above (sim x to the right, sim y up the screen),
 // which is a growing Unity yaw around +Y, the way EggView draws it. The spin kicks below follow from that.
+//
+// Hardening: every stat is read through SafeClamp (NaN, infinite, zero or negative values become the
+// nearest sane value), control vectors are sanitized, and EnforceFiniteState repairs anything left over at
+// the end of each step, so no step ever leaves a non-finite position, velocity or shell behind.
 
 namespace EasterGame
 {
     public sealed partial class ArenaSim
     {
         private const float MinMass = 0.05f;
+        private const float MaxMass = 1e4f;
         private const float MinRadius = 0.05f;
+        private const float MaxRadius = 100f;
+        private const float MaxSpeedLimit = 1000f;
+        private const float MaxAcceleration = 1e5f;
+        private const float MaxSeconds = 3600f;
+        private const float MaxMultiplier = 1e4f;
+        /// <summary>Largest shell or damage amount the sim works with.</summary>
+        private const float MaxAmount = 1e9f;
         /// <summary>Timers below this count as finished, so float rounding never costs a whole extra step.</summary>
         private const float TimerEpsilon = 1e-5f;
         /// <summary>Squared length below which a direction counts as zero.</summary>
@@ -20,14 +32,30 @@ namespace EasterGame
 
         // ---- Small helpers ----
 
+        /// <summary>Clamp that also cleans up bad input: NaN and negative infinity give min, positive infinity gives max.</summary>
+        private static float SafeClamp(float value, float min, float max)
+        {
+            if (value > min)
+            {
+                return value < max ? value : max;
+            }
+
+            return min;
+        }
+
         private static float MassOf(Egg egg)
         {
-            return Mathf.Max(MinMass, egg.Stats.Mass);
+            return SafeClamp(egg.Stats.Mass, MinMass, MaxMass);
         }
 
         private static float RadiusOf(Egg egg)
         {
-            return Mathf.Max(MinRadius, egg.Stats.Radius);
+            return SafeClamp(egg.Stats.Radius, MinRadius, MaxRadius);
+        }
+
+        private static float MaxSpeedOf(Egg egg)
+        {
+            return SafeClamp(egg.Stats.MaxSpeed, 0f, MaxSpeedLimit);
         }
 
         private static float CountDown(float value, float dt)
@@ -42,10 +70,51 @@ namespace EasterGame
             return new Vector2(-v.y, v.x);
         }
 
+        private static bool IsFinite(Vector2 v)
+        {
+            return !float.IsNaN(v.x) && !float.IsNaN(v.y) && !float.IsInfinity(v.x) && !float.IsInfinity(v.y);
+        }
+
         private static Vector2 Sanitize(Vector2 v)
         {
-            bool finite = !float.IsNaN(v.x) && !float.IsNaN(v.y) && !float.IsInfinity(v.x) && !float.IsInfinity(v.y);
-            return finite ? v : Vector2.zero;
+            return IsFinite(v) ? v : Vector2.zero;
+        }
+
+        /// <summary>Unit vector along v, even for huge components. False for zero, tiny or broken vectors.</summary>
+        private static bool TryNormalize(Vector2 v, out Vector2 unit)
+        {
+            unit = Vector2.zero;
+            if (!IsFinite(v))
+            {
+                return false;
+            }
+
+            float scale = Mathf.Max(Mathf.Abs(v.x), Mathf.Abs(v.y));
+            if (!(scale > 1e-3f))
+            {
+                return false;
+            }
+
+            v /= scale;
+            unit = v / v.magnitude;
+            return true;
+        }
+
+        /// <summary>A finite velocity no faster than MaxSpeedLimit (absurd speeds would overflow the math).</summary>
+        private static Vector2 LimitSpeed(Vector2 velocity)
+        {
+            if (!IsFinite(velocity))
+            {
+                return Vector2.zero;
+            }
+
+            if (velocity.sqrMagnitude <= MaxSpeedLimit * MaxSpeedLimit)
+            {
+                return velocity;
+            }
+
+            Vector2 unit;
+            return TryNormalize(velocity, out unit) ? unit * MaxSpeedLimit : Vector2.zero;
         }
 
         private Vector2 ClampInsideRim(Vector2 position, float radius)
@@ -100,6 +169,17 @@ namespace EasterGame
                 egg.WallSlamCooldownLeft = CountDown(egg.WallSlamCooldownLeft, dt);
                 egg.WallEventCooldownLeft = CountDown(egg.WallEventCooldownLeft, dt);
 
+                egg.AbilityCooldownLeft = CountDown(egg.AbilityCooldownLeft, dt);
+                egg.AbilityBufferLeft = CountDown(egg.AbilityBufferLeft, dt);
+                if (egg.AbilityTimeLeft > 0f)
+                {
+                    egg.AbilityTimeLeft = CountDown(egg.AbilityTimeLeft, dt);
+                    if (egg.AbilityTimeLeft <= 0f)
+                    {
+                        EndSwing(egg);
+                    }
+                }
+
                 egg.LaunchedTimeLeft = CountDown(egg.LaunchedTimeLeft, dt);
                 if (egg.LaunchedTimeLeft <= 0f)
                 {
@@ -148,22 +228,34 @@ namespace EasterGame
                 EggControl control = egg.Control;
                 Vector2 steer = Sanitize(control.Steer);
                 float steerLength = steer.magnitude;
-                if (steerLength > 1f)
+                if (!(steerLength <= 1f))
                 {
-                    steer /= steerLength;
-                    steerLength = 1f;
+                    // Longer than full throttle (or so long the length overflowed): keep only the direction.
+                    Vector2 unit;
+                    bool usable = TryNormalize(steer, out unit);
+                    steer = unit;
+                    steerLength = usable ? 1f : 0f;
                 }
 
                 if (control.Dash)
                 {
-                    RequestDash(egg, Sanitize(control.DashDir), steer);
+                    RequestDash(egg, control.DashDir, steer);
                     // The request is one-shot: when Brain is null (tests) it must not repeat every step.
                     egg.Control.Dash = false;
                 }
 
                 TryStartDash(egg);
 
-                Vector2 velocity = egg.Velocity;
+                if (control.Ability)
+                {
+                    RequestAbility(egg);
+                    egg.Control.Ability = false;
+                }
+
+                // After the dash, so a dash and a swing asked for together swing along the dash.
+                TryStartAbility(egg);
+
+                Vector2 velocity = LimitSpeed(egg.Velocity);
                 if (!egg.IsDashing)
                 {
                     velocity = ApplySteering(egg, velocity, steer, dt);
@@ -177,8 +269,11 @@ namespace EasterGame
                     velocity = ApplyOverspeedDrag(egg, velocity, dt);
                 }
 
+                // Nothing broken goes on into the contacts, where it could spoil a healthy egg too.
+                velocity = LimitSpeed(velocity);
                 egg.Velocity = velocity;
-                egg.Position += velocity * dt;
+                Vector2 moved = egg.Position + velocity * dt;
+                egg.Position = IsFinite(moved) ? moved : (IsFinite(egg.PrevPosition) ? egg.PrevPosition : Vector2.zero);
                 UpdateFacing(egg, steer, steerLength);
             }
         }
@@ -191,25 +286,15 @@ namespace EasterGame
                 return;
             }
 
-            Vector2 direction = dashDir;
-            if (direction.sqrMagnitude < NearZeroSqr)
-            {
-                direction = steer;
-            }
-
-            if (direction.sqrMagnitude < NearZeroSqr)
-            {
-                direction = egg.Facing;
-            }
-
-            if (direction.sqrMagnitude < NearZeroSqr)
+            Vector2 direction;
+            if (!TryNormalize(dashDir, out direction) && !TryNormalize(steer, out direction) && !TryNormalize(egg.Facing, out direction))
             {
                 direction = new Vector2(0f, 1f);
             }
 
-            egg.BufferedDashDir = direction.normalized;
+            egg.BufferedDashDir = direction;
             // At least long enough to be used in this very step, even with a zero DashBuffer.
-            egg.DashBufferLeft = Mathf.Max(config.DashBuffer, TimerEpsilon * 2f);
+            egg.DashBufferLeft = SafeClamp(config.DashBuffer, TimerEpsilon * 2f, MaxSeconds);
         }
 
         private void TryStartDash(Egg egg)
@@ -221,12 +306,12 @@ namespace EasterGame
 
             Vector2 direction = egg.BufferedDashDir;
             egg.DashBufferLeft = 0f;
-            egg.DashTimeLeft = Mathf.Max(0f, egg.Stats.DashDuration);
-            egg.DashCooldownLeft = Mathf.Max(0f, egg.Stats.DashCooldown);
+            egg.DashTimeLeft = SafeClamp(egg.Stats.DashDuration, 0f, MaxSeconds);
+            egg.DashCooldownLeft = SafeClamp(egg.Stats.DashCooldown, 0f, MaxSeconds);
 
             // Never slower than DashSpeed along the dash, but keep extra speed the egg already had that way.
             float along = Vector2.Dot(egg.Velocity, direction);
-            egg.Velocity = direction * Mathf.Max(egg.Stats.DashSpeed, along);
+            egg.Velocity = direction * Mathf.Max(SafeClamp(egg.Stats.DashSpeed, 0f, MaxSpeedLimit), along);
             egg.Facing = direction;
 
             DashEvent dash;
@@ -253,8 +338,8 @@ namespace EasterGame
             }
 
             float speedBefore = velocity.magnitude;
-            Vector2 next = velocity + steer * (Mathf.Max(0f, egg.Stats.Acceleration) * dt);
-            float limit = Mathf.Max(Mathf.Max(0f, egg.Stats.MaxSpeed), speedBefore);
+            Vector2 next = velocity + steer * (SafeClamp(egg.Stats.Acceleration, 0f, MaxAcceleration) * dt);
+            float limit = Mathf.Max(MaxSpeedOf(egg), speedBefore);
             float speedAfter = next.magnitude;
             if (speedAfter > limit && speedAfter > 0f)
             {
@@ -267,7 +352,7 @@ namespace EasterGame
         /// <summary>The part of the speed above Stats.MaxSpeed decays by OverspeedDrag per second.</summary>
         private Vector2 ApplyOverspeedDrag(Egg egg, Vector2 velocity, float dt)
         {
-            float maxSpeed = Mathf.Max(0f, egg.Stats.MaxSpeed);
+            float maxSpeed = MaxSpeedOf(egg);
             float speed = velocity.magnitude;
             if (speed <= maxSpeed || speed <= 0f)
             {
@@ -490,6 +575,54 @@ namespace EasterGame
                 }
 
                 ResolveWallHit(egg, outward, outSpeed, arenaRadius);
+            }
+        }
+
+        // ---- Safety net ----
+
+        /// <summary>
+        /// Last line of defense, run once at the end of every step: whatever bad input got this far (a broken
+        /// stat, a NaN in the tuning), no egg leaves the step with a non-finite position, velocity, shell,
+        /// facing or hammer angle.
+        /// </summary>
+        private void EnforceFiniteState()
+        {
+            for (int i = 0; i < eggs.Count; i++)
+            {
+                Egg egg = eggs[i];
+                if (!IsFinite(egg.Position))
+                {
+                    egg.Position = ClampInsideRim(IsFinite(egg.PrevPosition) ? egg.PrevPosition : Vector2.zero, RadiusOf(egg));
+                    if (!IsFinite(egg.Position))
+                    {
+                        egg.Position = Vector2.zero;
+                    }
+                }
+
+                if (!IsFinite(egg.Velocity))
+                {
+                    egg.Velocity = Vector2.zero;
+                }
+
+                if (!(egg.Shell >= 0f))
+                {
+                    egg.Shell = 0f;
+                }
+                else if (egg.Shell > MaxAmount)
+                {
+                    egg.Shell = MaxAmount;
+                }
+
+                Vector2 facing;
+                if (!TryNormalize(egg.Facing, out facing))
+                {
+                    egg.Facing = new Vector2(0f, 1f);
+                }
+
+                if (float.IsNaN(egg.AbilityAngle) || float.IsInfinity(egg.AbilityAngle))
+                {
+                    egg.AbilityAngle = 0f;
+                }
             }
         }
     }

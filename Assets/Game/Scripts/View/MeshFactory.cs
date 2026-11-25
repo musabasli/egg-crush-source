@@ -10,21 +10,21 @@ namespace EasterGame
     /// </summary>
     public static class MeshFactory
     {
-        /// <summary>Height of the egg model in units of its body radius (the body is 2 wide).</summary>
-        public const float EggHeight = 2.74f;
+        /// <summary>Height of the egg model in units of its body radius (the body is 2 wide, so a classic 1.4 to 1).</summary>
+        public const float EggHeight = 2.8f;
+
+        /// <summary>Height of the egg's widest point above its bottom, in body radii. The base below it is the blunt end.</summary>
+        public const float EggBelly = 1.17f;
 
         /// <summary>How far below the floor edge the rim cap's lower lip hangs, as a fraction of the rim height.</summary>
         public const float RimLip = 0.25f;
 
-        // Silhouette of the egg on its little peg: (radius, height), bottom tip to top.
-        private static readonly Vector2[] EggControlPoints =
-        {
-            new Vector2(0.00f, 0.00f), new Vector2(0.07f, 0.04f), new Vector2(0.15f, 0.16f),
-            new Vector2(0.40f, 0.34f), new Vector2(0.70f, 0.56f), new Vector2(0.90f, 0.86f),
-            new Vector2(0.99f, 1.20f), new Vector2(1.00f, 1.45f), new Vector2(0.95f, 1.80f),
-            new Vector2(0.82f, 2.14f), new Vector2(0.60f, 2.46f), new Vector2(0.32f, 2.66f),
-            new Vector2(0.00f, 2.74f)
-        };
+        // The egg is two half super-ellipses that meet at the belly: a rounder blunt base below, a narrower and
+        // slightly more pointed top above (an exponent of 2 is a plain ellipse). The model has its bottom at the
+        // origin, a body radius of 1, and its tip at EggHeight.
+        private const float EggLowerExp = 2f;
+        private const float EggUpperExp = 1.85f;
+        private const int EggHalfRows = 12;
 
         // Cross section of the rim cap: radial offset (fraction of thickness) and height (fraction of rim height).
         private static readonly float[] RimA = { -0.12f, -0.02f, 0.00f, 0.06f, 0.20f, 0.45f, 0.72f, 0.90f, 0.98f, 1.00f };
@@ -36,7 +36,7 @@ namespace EasterGame
 
         // ---- Egg ----
 
-        /// <summary>The egg body: a lathe around Y with its tip at the origin and a body radius of 1.</summary>
+        /// <summary>The egg body: a lathe around Y with its bottom at the origin and a body radius of 1.</summary>
         public static Mesh Egg(int segments)
         {
             EnsureProfile();
@@ -126,45 +126,136 @@ namespace EasterGame
             return Build("EggFace", v, n, uv, t, false, false);
         }
 
-        /// <summary>
-        /// An open funnel-shaped band that swirls round the foot of the egg, wider at the top, so the
-        /// spin streaks stay visible from a high camera. UV: U runs around, V from the bottom edge to the top.
-        /// </summary>
-        public static Mesh Ribbon(float y0, float y1, float r0, float r1, int segments)
+        /// <summary>Radius of the egg at a height (model units). Zero at and beyond the two ends.</summary>
+        public static float EggRadiusAt(float y)
         {
-            List<Vector3> v = new List<Vector3>((segments + 1) * 2);
-            List<Vector3> n = new List<Vector3>((segments + 1) * 2);
-            List<Vector2> uv = new List<Vector2>((segments + 1) * 2);
-            List<int> t = new List<int>(segments * 6);
-
-            Vector2 slant = new Vector2(y1 - y0, -(r1 - r0)).normalized;
-            for (int row = 0; row < 2; row++)
+            if (y <= 0f || y >= EggHeight)
             {
-                float y = row == 0 ? y0 : y1;
-                float r = row == 0 ? r0 : r1;
-                for (int j = 0; j <= segments; j++)
+                return 0f;
+            }
+
+            float radius;
+            Vector2 normal;
+            EggAt(y, out radius, out normal);
+            return radius;
+        }
+
+        /// <summary>
+        /// Ribbons that spiral round the egg's long axis (the Y axis), rising from y0 to y1. Each makes the given
+        /// number of turns, rides just outside the shell (never closer to the axis than minRadius, so the part that
+        /// climbs past the head still loops round it), and has its width leaning outward by flareDeg. The head of
+        /// each ribbon is at the end where the angle is largest, so the mesh leads when it turns toward +X from +Z.
+        /// UV: U runs along the ribbon (1 at the head), V across it. The ribbons are meant for a two-sided material.
+        /// </summary>
+        public static Mesh SpinRibbons(int count, int segments, float y0, float y1, float turns, float width, float flareDeg, float shellScale, float shellGap, float minRadius)
+        {
+            EnsureProfile();
+            int cols = segments + 1;
+            List<Vector3> v = new List<Vector3>(count * cols * 2);
+            List<Vector3> n = new List<Vector3>(count * cols * 2);
+            List<Vector2> uv = new List<Vector2>(count * cols * 2);
+            List<int> t = new List<int>(count * segments * 6);
+
+            float flare = flareDeg * Mathf.Deg2Rad;
+            float sinF = Mathf.Sin(flare);
+            float cosF = Mathf.Cos(flare);
+            for (int k = 0; k < count; k++)
+            {
+                float phase = (float)k / count * Mathf.PI * 2f;
+                int first = v.Count;
+                for (int i = 0; i <= segments; i++)
                 {
-                    float phi = (float)j / segments * Mathf.PI * 2f;
-                    float s = Mathf.Sin(phi);
-                    float c = Mathf.Cos(phi);
-                    v.Add(new Vector3(r * s, y, r * c));
-                    n.Add(new Vector3(slant.x * s, slant.y, slant.x * c));
-                    uv.Add(new Vector2((float)j / segments, row));
+                    float s = (float)i / segments;
+                    float y = Mathf.Lerp(y0, y1, s);
+                    float radius = Mathf.Max(EggRadiusAt(y) * shellScale + shellGap, minRadius);
+                    float phi = phase + s * turns * Mathf.PI * 2f;
+                    float sp = Mathf.Sin(phi);
+                    float cp = Mathf.Cos(phi);
+                    float half = width * 0.5f * RibbonTaper(s);
+                    Vector3 mid = new Vector3(radius * sp, y, radius * cp);
+                    Vector3 across = new Vector3(sinF * sp, cosF, sinF * cp);
+                    Vector3 outward = new Vector3(cosF * sp, -sinF, cosF * cp);
+                    v.Add(mid - across * half);
+                    n.Add(outward);
+                    uv.Add(new Vector2(s, 0f));
+                    v.Add(mid + across * half);
+                    n.Add(outward);
+                    uv.Add(new Vector2(s, 1f));
+                }
+
+                for (int i = 0; i < segments; i++)
+                {
+                    int a = first + i * 2;
+                    AddTri(t, v, a, a + 2, a + 1, n[a]);
+                    AddTri(t, v, a + 1, a + 2, a + 3, n[a]);
                 }
             }
 
-            for (int j = 0; j < segments; j++)
+            return Build("SpinRibbons", v, n, uv, t, false, false);
+        }
+
+        /// <summary>
+        /// The comet trail: ribbons wound round a line that runs along +Y from 0 to 1 (the egg is at 0, the tail at
+        /// 1; the owner scales and turns it so +Y points backward). The winding radius shrinks from r0 to r1, the
+        /// width is a share of the length. UV: U is 1 at the egg and 0 at the tail, V across.
+        /// </summary>
+        public static Mesh TrailRibbons(int count, int segments, float turns, float r0, float r1, float width)
+        {
+            int cols = segments + 1;
+            List<Vector3> v = new List<Vector3>(count * cols * 2);
+            List<Vector3> n = new List<Vector3>(count * cols * 2);
+            List<Vector2> uv = new List<Vector2>(count * cols * 2);
+            List<int> t = new List<int>(count * segments * 6);
+
+            for (int k = 0; k < count; k++)
             {
-                int a = j;
-                int b = j + 1;
-                int c = j + segments + 1;
-                int d = c + 1;
-                Vector3 want = n[a] + n[b] + n[c] + n[d];
-                AddTri(t, v, a, c, b, want);
-                AddTri(t, v, b, c, d, want);
+                float phase = (float)k / count * Mathf.PI * 2f;
+                int first = v.Count;
+                for (int i = 0; i <= segments; i++)
+                {
+                    float s = (float)i / segments;
+                    float radius = Mathf.Lerp(r0, r1, Mathf.Pow(s, 0.8f));
+                    float phi = phase + s * turns * Mathf.PI * 2f;
+                    float sp = Mathf.Sin(phi);
+                    float cp = Mathf.Cos(phi);
+                    float half = width * 0.5f * Mathf.Pow(1f - s, 0.7f);
+                    Vector3 outward = new Vector3(sp, 0f, cp);
+                    Vector3 mid = new Vector3(radius * sp, s, radius * cp);
+                    v.Add(mid - new Vector3(0f, half, 0f));
+                    n.Add(outward);
+                    uv.Add(new Vector2(1f - s, 0f));
+                    v.Add(mid + new Vector3(0f, half, 0f));
+                    n.Add(outward);
+                    uv.Add(new Vector2(1f - s, 1f));
+                }
+
+                for (int i = 0; i < segments; i++)
+                {
+                    int a = first + i * 2;
+                    AddTri(t, v, a, a + 2, a + 1, n[a]);
+                    AddTri(t, v, a + 1, a + 2, a + 3, n[a]);
+                }
             }
 
-            return Build("Ribbon", v, n, uv, t, false, false);
+            return Build("TrailRibbons", v, n, uv, t, false, false);
+        }
+
+        /// <summary>1 in the middle of a ribbon and 0 at both ends, so the ends close to a point.</summary>
+        private static float RibbonTaper(float s)
+        {
+            return Mathf.Pow(Mathf.Max(0f, Mathf.Sin(Mathf.PI * s)), 0.6f);
+        }
+
+        /// <summary>
+        /// How high a tilted egg has to be lifted so its rounded bottom rests on the floor instead of sinking in.
+        /// The bottom is treated as an ellipse (half width 1, half height EggBelly) that was turned by the angle whose
+        /// cosine is given (1 is upright). Returns model units; zero when upright.
+        /// </summary>
+        public static float RestLift(float cosTilt)
+        {
+            float c = Mathf.Clamp(cosTilt, 0f, 1f);
+            float s2 = 1f - c * c;
+            return Mathf.Sqrt(s2 + EggBelly * EggBelly * c * c) - EggBelly * c;
         }
 
         // ---- Flat things on the floor ----
@@ -216,15 +307,18 @@ namespace EasterGame
             return Build("Lane", v, n, uv, t, false, false);
         }
 
-        /// <summary>A flat ring facing up. UV x is 0 at the inner edge and 1 at the outer edge.</summary>
+        /// <summary>
+        /// A flat ring facing up. UV x is 0 at the inner edge and 1 at the outer edge, UV y runs once round
+        /// (the first and last column share a position but not a UV, so textures wrap cleanly).
+        /// </summary>
         public static Mesh Ring(float outer, float inner, int segments)
         {
-            List<Vector3> v = new List<Vector3>(segments * 2);
-            List<Vector3> n = new List<Vector3>(segments * 2);
-            List<Vector2> uv = new List<Vector2>(segments * 2);
+            List<Vector3> v = new List<Vector3>((segments + 1) * 2);
+            List<Vector3> n = new List<Vector3>((segments + 1) * 2);
+            List<Vector2> uv = new List<Vector2>((segments + 1) * 2);
             List<int> t = new List<int>(segments * 6);
 
-            for (int i = 0; i < segments; i++)
+            for (int i = 0; i <= segments; i++)
             {
                 float a = (float)i / segments * Mathf.PI * 2f;
                 float c = Mathf.Cos(a);
@@ -240,12 +334,58 @@ namespace EasterGame
             for (int i = 0; i < segments; i++)
             {
                 int a0 = i * 2;
-                int a1 = ((i + 1) % segments) * 2;
+                int a1 = (i + 1) * 2;
                 AddTri(t, v, a0, a1, a0 + 1, Vector3.up);
                 AddTri(t, v, a0 + 1, a1, a1 + 1, Vector3.up);
             }
 
             return Build("Ring", v, n, uv, t, false, false);
+        }
+
+        /// <summary>
+        /// Flat bands facing up whose vertices the owner moves every frame (bands arcs, each with segments quads).
+        /// UV: U is 1 at the head (the first column) and 0 at the tail, V is 0 on one edge and 1 on the other.
+        /// The mesh stays readable and keeps one huge bound, so it is never culled while it moves.
+        /// </summary>
+        public static Mesh ArcBands(int bands, int segments)
+        {
+            int cols = segments + 1;
+            List<Vector3> v = new List<Vector3>(bands * cols * 2);
+            List<Vector3> n = new List<Vector3>(bands * cols * 2);
+            List<Vector2> uv = new List<Vector2>(bands * cols * 2);
+            List<int> t = new List<int>(bands * segments * 6);
+
+            for (int b = 0; b < bands; b++)
+            {
+                int first = v.Count;
+                for (int i = 0; i <= segments; i++)
+                {
+                    float u = 1f - (float)i / segments;
+                    v.Add(new Vector3(i, 0f, 0f));
+                    v.Add(new Vector3(i, 0f, 1f));
+                    n.Add(Vector3.up);
+                    n.Add(Vector3.up);
+                    uv.Add(new Vector2(u, 0f));
+                    uv.Add(new Vector2(u, 1f));
+                }
+
+                // One winding only: the band swings both ways, so its material is two-sided.
+                for (int i = 0; i < segments; i++)
+                {
+                    int a = first + i * 2;
+                    t.Add(a);
+                    t.Add(a + 2);
+                    t.Add(a + 1);
+                    t.Add(a + 1);
+                    t.Add(a + 2);
+                    t.Add(a + 3);
+                }
+            }
+
+            Mesh mesh = Build("ArcBands", v, n, uv, t, false, true);
+            mesh.MarkDynamic();
+            mesh.bounds = new Bounds(Vector3.zero, new Vector3(200f, 40f, 200f));
+            return mesh;
         }
 
         // ---- Small shapes for effects ----
@@ -396,6 +536,120 @@ namespace EasterGame
             }
 
             return Build("Shard", v, null, uv, t, true, false);
+        }
+
+        // ---- The stand-in hammer (only used when the carrot hammer model is missing) ----
+
+        /// <summary>A capped cylinder of radius 1 whose axis runs along +Y from 0 to 1.</summary>
+        public static Mesh Cylinder(int segments)
+        {
+            List<Vector3> v = new List<Vector3>((segments + 1) * 4 + 2);
+            List<Vector3> n = new List<Vector3>((segments + 1) * 4 + 2);
+            List<Vector2> uv = new List<Vector2>((segments + 1) * 4 + 2);
+            List<int> t = new List<int>(segments * 12);
+
+            for (int row = 0; row < 2; row++)
+            {
+                for (int j = 0; j <= segments; j++)
+                {
+                    float a = (float)j / segments * Mathf.PI * 2f;
+                    float s = Mathf.Sin(a);
+                    float c = Mathf.Cos(a);
+                    v.Add(new Vector3(s, row, c));
+                    n.Add(new Vector3(s, 0f, c));
+                    uv.Add(new Vector2((float)j / segments, row));
+                }
+            }
+
+            for (int j = 0; j < segments; j++)
+            {
+                int a = j;
+                int b = j + 1;
+                int c = j + segments + 1;
+                int d = c + 1;
+                Vector3 want = n[a] + n[b];
+                AddTri(t, v, a, c, b, want);
+                AddTri(t, v, b, c, d, want);
+            }
+
+            for (int cap = 0; cap < 2; cap++)
+            {
+                int center = v.Count;
+                Vector3 normal = cap == 0 ? Vector3.down : Vector3.up;
+                v.Add(new Vector3(0f, cap, 0f));
+                n.Add(normal);
+                uv.Add(new Vector2(0.5f, 0.5f));
+                for (int j = 0; j < segments; j++)
+                {
+                    float a = (float)j / segments * Mathf.PI * 2f;
+                    v.Add(new Vector3(Mathf.Sin(a), cap, Mathf.Cos(a)));
+                    n.Add(normal);
+                    uv.Add(new Vector2(0.5f, 0.5f));
+                }
+
+                for (int j = 0; j < segments; j++)
+                {
+                    AddTri(t, v, center, center + 1 + j, center + 1 + (j + 1) % segments, normal);
+                }
+            }
+
+            return Build("Cylinder", v, n, uv, t, false, false);
+        }
+
+        /// <summary>
+        /// The carrot head of the stand-in hammer, in hammer space: its long axis along X, the blunt striking face
+        /// toward -X (x from -0.37) and the tip toward +X (to 0.47), 0.42 thick, centered on z = 0.75.
+        /// </summary>
+        public static Mesh CarrotHead(int segments)
+        {
+            float[] a = { -0.37f, -0.37f, -0.355f, -0.33f, -0.26f, -0.10f, 0.08f, 0.25f, 0.38f, 0.45f, 0.47f };
+            float[] r = { 0.00f, 0.13f, 0.185f, 0.205f, 0.21f, 0.205f, 0.18f, 0.13f, 0.075f, 0.035f, 0.00f };
+            return Lathe("CarrotHead", r, a, segments, new Vector3(0f, 0f, 0.75f), new Vector3(1f, 0f, 0f), new Vector3(0f, 1f, 0f), new Vector3(0f, 0f, 1f));
+        }
+
+        /// <summary>
+        /// A surface of revolution around an axis. The profile lists radius r and position a along the axis,
+        /// from one pole to the other; side1 and side2 are two perpendicular unit vectors across the axis.
+        /// </summary>
+        private static Mesh Lathe(string name, float[] r, float[] a, int segments, Vector3 origin, Vector3 axis, Vector3 side1, Vector3 side2)
+        {
+            int rows = r.Length;
+            List<Vector3> v = new List<Vector3>(rows * (segments + 1));
+            List<Vector3> n = new List<Vector3>(rows * (segments + 1));
+            List<Vector2> uv = new List<Vector2>(rows * (segments + 1));
+            List<int> t = new List<int>(rows * segments * 6);
+
+            for (int i = 0; i < rows; i++)
+            {
+                int lo = Mathf.Max(i - 1, 0);
+                int hi = Mathf.Min(i + 1, rows - 1);
+                Vector2 nrm = new Vector2(a[hi] - a[lo], -(r[hi] - r[lo]));
+                nrm = nrm.sqrMagnitude > 0f ? nrm.normalized : new Vector2(1f, 0f);
+                for (int j = 0; j <= segments; j++)
+                {
+                    float phi = (float)j / segments * Mathf.PI * 2f;
+                    Vector3 radial = side1 * Mathf.Sin(phi) + side2 * Mathf.Cos(phi);
+                    v.Add(origin + axis * a[i] + radial * r[i]);
+                    n.Add(radial * nrm.x + axis * nrm.y);
+                    uv.Add(new Vector2((float)j / segments, (float)i / (rows - 1)));
+                }
+            }
+
+            for (int i = 0; i < rows - 1; i++)
+            {
+                for (int j = 0; j < segments; j++)
+                {
+                    int p = i * (segments + 1) + j;
+                    int q = p + 1;
+                    int s = p + segments + 1;
+                    int u = s + 1;
+                    Vector3 want = n[p] + n[q] + n[s] + n[u];
+                    AddTri(t, v, p, s, q, want);
+                    AddTri(t, v, q, s, u, want);
+                }
+            }
+
+            return Build(name, v, n, uv, t, false, false);
         }
 
         // ---- Arena ----
@@ -582,31 +836,32 @@ namespace EasterGame
                 return;
             }
 
-            const int sub = 6;
-            int count = EggControlPoints.Length;
-            int total = (count - 1) * sub + 1;
+            int total = EggHalfRows * 2 + 1;
             float[] pr = new float[total];
             float[] py = new float[total];
             Vector2[] pn = new Vector2[total];
 
-            int idx = 0;
-            for (int i = 0; i < count - 1; i++)
+            // Lower half: from the bottom pole (angle 90 degrees) up to the belly (0). Upper half: belly up to the tip.
+            float lowerPow = 2f / EggLowerExp;
+            float upperPow = 2f / EggUpperExp;
+            for (int i = 0; i <= EggHalfRows; i++)
             {
-                Vector2 p0 = EggControlPoints[Mathf.Max(i - 1, 0)];
-                Vector2 p1 = EggControlPoints[i];
-                Vector2 p2 = EggControlPoints[i + 1];
-                Vector2 p3 = EggControlPoints[Mathf.Min(i + 2, count - 1)];
-                for (int s = 0; s < sub; s++)
-                {
-                    Vector2 p = CatmullRom(p0, p1, p2, p3, (float)s / sub);
-                    pr[idx] = Mathf.Max(0f, p.x);
-                    py[idx] = Mathf.Max(0f, p.y);
-                    idx++;
-                }
+                float angle = (1f - (float)i / EggHalfRows) * Mathf.PI * 0.5f;
+                pr[i] = Mathf.Pow(Mathf.Max(0f, Mathf.Cos(angle)), lowerPow);
+                py[i] = EggBelly * (1f - Mathf.Pow(Mathf.Max(0f, Mathf.Sin(angle)), lowerPow));
             }
 
-            pr[idx] = EggControlPoints[count - 1].x;
-            py[idx] = EggControlPoints[count - 1].y;
+            for (int i = 1; i <= EggHalfRows; i++)
+            {
+                float angle = (float)i / EggHalfRows * Mathf.PI * 0.5f;
+                pr[EggHalfRows + i] = Mathf.Pow(Mathf.Max(0f, Mathf.Cos(angle)), upperPow);
+                py[EggHalfRows + i] = EggBelly + (EggHeight - EggBelly) * Mathf.Pow(Mathf.Max(0f, Mathf.Sin(angle)), upperPow);
+            }
+
+            pr[0] = 0f;
+            py[0] = 0f;
+            pr[total - 1] = 0f;
+            py[total - 1] = EggHeight;
 
             for (int i = 0; i < total; i++)
             {
@@ -625,13 +880,6 @@ namespace EasterGame
             profileR = pr;
             profileY = py;
             profileN = pn;
-        }
-
-        private static Vector2 CatmullRom(Vector2 p0, Vector2 p1, Vector2 p2, Vector2 p3, float t)
-        {
-            float t2 = t * t;
-            float t3 = t2 * t;
-            return 0.5f * ((2f * p1) + (p2 - p0) * t + (2f * p0 - 5f * p1 + 4f * p2 - p3) * t2 + (3f * p1 - p0 - 3f * p2 + p3) * t3);
         }
 
         /// <summary>Add a triangle, flipping it if needed so its front faces the wanted direction.</summary>

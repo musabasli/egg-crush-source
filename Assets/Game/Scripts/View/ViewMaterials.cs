@@ -4,27 +4,33 @@ using UnityEngine.Rendering;
 
 namespace EasterGame
 {
+    /// <summary>The shell materials of one egg color and pattern: sharp, and blurred for the fast spin.</summary>
+    public sealed class BodyLook
+    {
+        public Color Tint;
+        public PatternKind Pattern;
+        /// <summary>The shell as painted.</summary>
+        public Material Sharp;
+        /// <summary>The shell with its pattern smeared sideways into streaks. The same as Sharp for a plain egg.</summary>
+        public Material Blur;
+        /// <summary>The smeared pattern texture (for afterimages), or null for a plain egg.</summary>
+        public Texture BlurTexture;
+    }
+
     /// <summary>
     /// The meshes, textures and materials the view shares. Built once by ViewRoot and destroyed with it.
     /// Materials always start from the GameMaterials templates and are shared per color wherever possible.
     /// </summary>
     public sealed class ViewAssets
     {
-        private struct BodyEntry
-        {
-            public Color Tint;
-            public PatternKind Pattern;
-            public Material Mat;
-        }
-
         private struct ShardEntry
         {
             public Color Tint;
             public Material Mat;
         }
 
-        private readonly List<Object> owned = new List<Object>(96);
-        private readonly List<BodyEntry> bodies = new List<BodyEntry>(16);
+        private readonly List<Object> owned = new List<Object>(128);
+        private readonly List<BodyLook> bodies = new List<BodyLook>(16);
         private readonly List<ShardEntry> shardMats = new List<ShardEntry>(16);
 
         // Meshes
@@ -35,7 +41,11 @@ namespace EasterGame
         public readonly Mesh RingMesh;
         public readonly Mesh SphereMesh;
         public readonly Mesh StarMesh;
-        public readonly Mesh RibbonMesh;
+        public readonly Mesh TwinkleMesh;
+        public readonly Mesh SlowRibbonMesh;
+        public readonly Mesh FastRibbonMesh;
+        public readonly Mesh TrailMesh;
+        public readonly Mesh SpinRingMesh;
         public readonly Mesh[] ShardMeshes = new Mesh[3];
 
         // Textures
@@ -43,7 +53,11 @@ namespace EasterGame
         public readonly Texture2D MeadowTexture;
         public readonly Texture2D WickerTexture;
         public readonly Texture2D LaneTexture;
-        public readonly Texture2D StreakTexture;
+        public readonly Texture2D RibbonWhiteTexture;
+        public readonly Texture2D RibbonRainbowTexture;
+        public readonly Texture2D RingRainbowTexture;
+        public readonly Texture2D RingGlowTexture;
+        public readonly Texture2D AbilityTrailTexture;
 
         // Materials for eggs
         public readonly Material FlashWhite;
@@ -62,17 +76,37 @@ namespace EasterGame
         public readonly Material StarWhite;
         public readonly Material Sparkle;
         public readonly Material[] RingFade = new Material[4];
+        /// <summary>Opaque sparkle colors for the fast spin: the five pastel ribbon colors, then white.</summary>
+        public readonly Material[] TwinkleMats = new Material[6];
+
+        /// <summary>
+        /// One of each see-through spin material, with its texture, kept for the warm-up. Every egg makes its own
+        /// copies (with NewFx) so it can fade them on its own; they share these textures.
+        /// </summary>
+        public readonly Material WarmRibbonWhite;
+        public readonly Material WarmRibbonRainbow;
+        public readonly Material WarmRingRainbow;
+        public readonly Material WarmRingGlow;
 
         public ViewAssets()
         {
             EggMesh = Own(MeshFactory.Egg(ViewTuning.EggSegments));
-            FaceMesh = Own(MeshFactory.FacePatch(ViewTuning.FaceY0, ViewTuning.FaceY1, ViewTuning.FaceHalfAngleDeg, 14, 8, ViewTuning.FaceLift));
+            FaceMesh = Own(MeshFactory.FacePatch(ViewTuning.FaceY0, ViewTuning.FaceY1, ViewTuning.FaceHalfAngleDeg, 14, 10, ViewTuning.FaceLift));
             BlobMesh = Own(MeshFactory.Disc(1f, 24, 0.5f, 0.5f));
             LaneMesh = Own(MeshFactory.LaneQuad());
             RingMesh = Own(MeshFactory.Ring(1f, ViewTuning.RingInner, 48));
             SphereMesh = Own(MeshFactory.Sphere(14, 9));
             StarMesh = Own(MeshFactory.Star(8, 0.46f));
-            RibbonMesh = Own(MeshFactory.Ribbon(ViewTuning.RibbonY0, ViewTuning.RibbonY1, ViewTuning.RibbonR0, ViewTuning.RibbonR1, 32));
+            TwinkleMesh = Own(MeshFactory.Star(4, ViewTuning.TwinkleInner));
+            SlowRibbonMesh = Own(MeshFactory.SpinRibbons(ViewTuning.SlowRibbonCount, ViewTuning.RibbonSegments, ViewTuning.SlowRibbonY0,
+                ViewTuning.SlowRibbonY1, ViewTuning.SlowRibbonTurns, ViewTuning.SlowRibbonWidth, ViewTuning.RibbonFlareDeg,
+                ViewTuning.RibbonShellScale, ViewTuning.RibbonShellGap, ViewTuning.RibbonMinRadius));
+            FastRibbonMesh = Own(MeshFactory.SpinRibbons(ViewTuning.FastRibbonCount, ViewTuning.RibbonSegments, ViewTuning.FastRibbonY0,
+                ViewTuning.FastRibbonY1, ViewTuning.FastRibbonTurns, ViewTuning.FastRibbonWidth, ViewTuning.RibbonFlareDeg,
+                ViewTuning.RibbonShellScale, ViewTuning.RibbonShellGap, ViewTuning.RibbonMinRadius));
+            TrailMesh = Own(MeshFactory.TrailRibbons(ViewTuning.TrailRibbons, ViewTuning.TrailSegments, ViewTuning.TrailTurns,
+                ViewTuning.TrailR0, ViewTuning.TrailR1, ViewTuning.TrailWidth));
+            SpinRingMesh = Own(MeshFactory.Ring(1f, ViewTuning.SpinRingInner, 48));
             ShardMeshes[0] = Own(MeshFactory.Shard(1, 5));
             ShardMeshes[1] = Own(MeshFactory.Shard(2, 6));
             ShardMeshes[2] = Own(MeshFactory.Shard(3, 7));
@@ -81,7 +115,11 @@ namespace EasterGame
             MeadowTexture = Own(TextureFactory.Meadow(ViewTuning.MeadowTextureSize));
             WickerTexture = Own(TextureFactory.Wicker());
             LaneTexture = Own(TextureFactory.Lane());
-            StreakTexture = Own(TextureFactory.Streaks());
+            RibbonWhiteTexture = Own(TextureFactory.Ribbon(false));
+            RibbonRainbowTexture = Own(TextureFactory.Ribbon(true));
+            RingRainbowTexture = Own(TextureFactory.RingRainbow());
+            RingGlowTexture = Own(TextureFactory.RingGlow());
+            AbilityTrailTexture = Own(TextureFactory.AbilityTrail());
 
             FlashWhite = Unlit(Palette.ImpactWhite, false);
             FlashRed = Unlit(Palette.Telegraph, false);
@@ -109,38 +147,53 @@ namespace EasterGame
             {
                 RingFade[i] = Clear(Palette.WithAlpha(Palette.ImpactWhite, ringAlpha[i]), null, 3010 + i);
             }
+
+            for (int i = 0; i < TwinkleMats.Length; i++)
+            {
+                Color c = i < Palette.RibbonColors.Length ? Palette.RibbonColors[i] : Palette.RibbonWhite;
+                TwinkleMats[i] = Unlit(c, true);
+            }
+
+            WarmRibbonWhite = NewFx(RibbonWhiteTexture, FxQueue.Ribbon, true);
+            WarmRibbonRainbow = NewFx(RibbonRainbowTexture, FxQueue.Ribbon, true);
+            WarmRingRainbow = NewFx(RingRainbowTexture, FxQueue.Ring, false);
+            WarmRingGlow = NewFx(RingGlowTexture, FxQueue.Ring, false);
         }
 
-        /// <summary>The shell material for an egg of this color and pattern. Shared between eggs that match.</summary>
-        public Material BodyMaterial(Color tint, PatternKind pattern, Color accent)
+        /// <summary>
+        /// The shell materials for an egg of this color and pattern. Shared between eggs that match: the first
+        /// call makes the pattern textures (sharp and blurred), later calls only look them up.
+        /// </summary>
+        public BodyLook Body(Color tint, PatternKind pattern, Color accent)
         {
             for (int i = 0; i < bodies.Count; i++)
             {
                 if (bodies[i].Pattern == pattern && bodies[i].Tint == tint)
                 {
-                    return bodies[i].Mat;
+                    return bodies[i];
                 }
             }
 
-            Material mat;
+            BodyLook look = new BodyLook();
+            look.Tint = tint;
+            look.Pattern = pattern;
             if (pattern == PatternKind.None)
             {
-                mat = Lit(tint, ViewTuning.EggSmoothness);
+                look.Sharp = Lit(tint, ViewTuning.EggSmoothness);
+                look.Blur = look.Sharp;
             }
             else
             {
-                Texture2D tex = Own(TextureFactory.Pattern(pattern, tint, accent));
-                mat = GameMaterials.Create(GameMaterials.LitOpaque, Palette.Neutral, tex);
-                GameMaterials.SetSmoothness(mat, ViewTuning.EggSmoothness);
-                Own(mat);
+                Texture2D blurred;
+                Texture2D tex = Own(TextureFactory.Pattern(pattern, tint, accent, out blurred));
+                Own(blurred);
+                look.Sharp = LitTextured(tex);
+                look.Blur = LitTextured(blurred);
+                look.BlurTexture = blurred;
             }
 
-            BodyEntry entry = new BodyEntry();
-            entry.Tint = tint;
-            entry.Pattern = pattern;
-            entry.Mat = mat;
-            bodies.Add(entry);
-            return mat;
+            bodies.Add(look);
+            return look;
         }
 
         /// <summary>The material for shell fragments of an egg of this color (outside shell, cream inside).</summary>
@@ -173,21 +226,53 @@ namespace EasterGame
             return Own(mat);
         }
 
+        /// <summary>
+        /// A new see-through effect material (unlit, alpha blended, no depth write) that starts fully clear. Eggs
+        /// make their own so each can fade independently with GameMaterials.SetColor. The queue puts it in order
+        /// among the other see-through things (see FxQueue); twoSided draws both faces.
+        /// </summary>
+        public Material NewFx(Texture texture, int queue, bool twoSided)
+        {
+            Color clear = Palette.WithAlpha(Palette.Neutral, 0f);
+            Material mat = texture != null
+                ? GameMaterials.Create(GameMaterials.UnlitTransparent, clear, texture)
+                : GameMaterials.Create(GameMaterials.UnlitTransparent, clear);
+            mat.renderQueue = queue;
+            if (twoSided)
+            {
+                mat.SetFloat("_Cull", 0f);
+            }
+
+            return Own(mat);
+        }
+
         /// <summary>Keep an object (made elsewhere in the view) so it is destroyed with everything else.</summary>
         public T Own<T>(T obj) where T : Object
         {
-            owned.Add(obj);
+            if (obj != null)
+            {
+                owned.Add(obj);
+            }
+
             return obj;
         }
 
         /// <summary>Destroy everything this class made.</summary>
         public void Dispose()
         {
+            bool playing = Application.isPlaying;
             for (int i = 0; i < owned.Count; i++)
             {
                 if (owned[i] != null)
                 {
-                    Object.Destroy(owned[i]);
+                    if (playing)
+                    {
+                        Object.Destroy(owned[i]);
+                    }
+                    else
+                    {
+                        Object.DestroyImmediate(owned[i]);
+                    }
                 }
             }
 
@@ -220,6 +305,13 @@ namespace EasterGame
             return renderer;
         }
 
+        private Material LitTextured(Texture texture)
+        {
+            Material mat = GameMaterials.Create(GameMaterials.LitOpaque, Palette.Neutral, texture);
+            GameMaterials.SetSmoothness(mat, ViewTuning.EggSmoothness);
+            return Own(mat);
+        }
+
         private Material Unlit(Color color, bool doubleSided)
         {
             Material mat = GameMaterials.Create(GameMaterials.UnlitOpaque, color);
@@ -239,5 +331,18 @@ namespace EasterGame
             mat.renderQueue = queue;
             return Own(mat);
         }
+    }
+
+    /// <summary>
+    /// Render queues of the see-through things. Higher draws later (on top). Shadows, puddles, cracks and faces
+    /// use 3000 to 3004 (set in ViewAssets); the spin and ability effects start above them.
+    /// </summary>
+    public static class FxQueue
+    {
+        public const int Ring = 3005;
+        public const int Ghost = 3006;
+        public const int Ribbon = 3007;
+        public const int Trail = 3008;
+        public const int AbilityTrail = 3009;
     }
 }

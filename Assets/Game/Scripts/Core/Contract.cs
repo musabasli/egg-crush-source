@@ -32,7 +32,8 @@ namespace EasterGame
     {
         Impact = 0,
         WallSlam = 1,
-        Shockwave = 2
+        Shockwave = 2,
+        Ability = 3
     }
 
     /// <summary>
@@ -64,6 +65,13 @@ namespace EasterGame
         /// telegraph (shake, red tint). A charger raises it over its telegraph time, then dashes.
         /// </summary>
         public float Windup;
+
+        /// <summary>
+        /// One-shot request to use the active ability (the Carrot Smash). Set it true for one Think call.
+        /// The sim starts the swing if the ability cooldown is over, and otherwise remembers the request
+        /// for ArenaConfig.DashBuffer seconds. Eggs whose Stats.AbilityCooldown is zero have no ability.
+        /// </summary>
+        public bool Ability;
     }
 
     /// <summary>
@@ -112,6 +120,12 @@ namespace EasterGame
         public float CrushShockwaveRadius;
         /// <summary>Shell healed each time this egg crushes another.</summary>
         public float HealOnCrush;
+        /// <summary>Seconds between uses of the active ability (the Carrot Smash). Zero means this egg has no ability.</summary>
+        public float AbilityCooldown;
+        /// <summary>Reach of the hammer swing, measured from the egg's center.</summary>
+        public float AbilityRadius;
+        /// <summary>Shell the swing removes from each egg it hits (multiplied by ImpactDamage).</summary>
+        public float AbilityDamage;
     }
 
     /// <summary>Two eggs touched. Raised for damaging hits and for harmless bumps above ArenaConfig.BumpEventMinSpeed.</summary>
@@ -132,6 +146,11 @@ namespace EasterGame
         /// <summary>True if either egg lost shell.</summary>
         public bool Damaging;
         public int Tick;
+        /// <summary>
+        /// True when this is the Carrot Smash hammer hitting B (A is the egg swinging it). Then ClosingSpeed
+        /// is zero, DamageToA is zero, Point is on B's edge facing A, and Intensity01 is one.
+        /// </summary>
+        public bool ByAbility;
     }
 
     /// <summary>An egg hit the rim hard enough to matter.</summary>
@@ -189,6 +208,71 @@ namespace EasterGame
     }
 
     /// <summary>
+    /// An egg started its active ability, the Carrot Smash: a giant carrot hammer sweeps around the egg.
+    ///
+    /// Rules the sim follows (ArenaConfig holds the numbers):
+    /// - It starts when the egg's control asks for it (EggControl.Ability), the egg has the ability
+    ///   (Stats.AbilityCooldown above zero), the cooldown is over and no swing is running.
+    /// - The swing lasts ArenaConfig.AbilityDuration seconds and sweeps ArenaConfig.AbilityTurns full circles,
+    ///   starting at the egg's Facing. Egg.AbilityAngle is the hammer's current direction in every step.
+    /// - Every alive egg of the other team within Stats.AbilityRadius plus its own radius is hit once per swing,
+    ///   at the moment the hammer's direction passes over it: it loses Stats.AbilityDamage times the user's
+    ///   ImpactDamage (CrushCause.Ability), is thrown straight away from the user (ArenaConfig.AbilityKnockback),
+    ///   is stunned (ArenaConfig.AbilityStun) and becomes launched with the user as its launcher.
+    ///   Each such hit raises Hit with ByAbility set.
+    /// - While swinging, the user takes no damage, no knockback and no stun from anything. It still collides.
+    /// - The cooldown (Stats.AbilityCooldown) starts when the swing starts.
+    /// </summary>
+    public struct AbilityEvent
+    {
+        public Egg Egg;
+        public Vector2 Position;
+        /// <summary>Reach of this swing (Stats.AbilityRadius at the start).</summary>
+        public float Radius;
+        /// <summary>How long the swing will last.</summary>
+        public float Duration;
+        /// <summary>Hammer direction at the start, in radians on the arena plane (see Egg.AbilityAngle).</summary>
+        public float StartAngle;
+        /// <summary>+1 if AbilityAngle increases during the swing, -1 if it decreases.</summary>
+        public int Direction;
+    }
+
+    /// <summary>
+    /// On-screen controls for touch screens. The HUD writes here, the player brain reads.
+    /// </summary>
+    public static class HudInput
+    {
+        /// <summary>Set true by the HUD's dash button. The player brain sets it back to false when it takes the dash.</summary>
+        public static bool DashRequested;
+
+        /// <summary>Set true by the HUD's ability button. The player brain sets it back to false when it takes the request.</summary>
+        public static bool AbilityRequested;
+
+        /// <summary>
+        /// Set by the HUD. Returns true if a screen position (pixels, origin at the bottom left, as the
+        /// Input System reports pointer positions) lies on an interactive HUD control. May be null.
+        /// </summary>
+        public static Func<Vector2, bool> IsOverControl;
+
+        /// <summary>
+        /// True if the position is on an interactive HUD control. The player brain must ignore any touch
+        /// or click that starts on one, so pressing a button never steers or dashes the egg.
+        /// </summary>
+        public static bool Over(Vector2 screenPosition)
+        {
+            return IsOverControl != null && IsOverControl(screenPosition);
+        }
+
+        /// <summary>Forget everything. Called by the GameRunner when the game starts.</summary>
+        public static void Reset()
+        {
+            DashRequested = false;
+            AbilityRequested = false;
+            IsOverControl = null;
+        }
+    }
+
+    /// <summary>
     /// The arena simulation as the rest of the game sees it. Pure C#, deterministic, fixed step.
     /// Implemented by ArenaSim, constructed as: new ArenaSim(ArenaConfig config).
     ///
@@ -234,6 +318,14 @@ namespace EasterGame
         bool IsFrozen { get; }
 
         /// <summary>
+        /// False once the sim has noticed that state it owns (an egg's shell or one of its timers) was changed
+        /// from outside between two of its own steps, for example by a memory editor. It stays false until Clear.
+        /// The game loop treats false as tampering. Changes made through this interface (Heal, Damage, Spawn,
+        /// Despawn, Clear) and changes to Egg.Stats, Egg.Brain, Egg.Control and Egg.Tint never count.
+        /// </summary>
+        bool StateIntact { get; }
+
+        /// <summary>
         /// Add an egg. Shell starts at stats.MaxShell. Each spawn creates a new Egg object that is never
         /// reused, so references held in events stay valid. spinDir is +1 or -1.
         /// </summary>
@@ -269,6 +361,10 @@ namespace EasterGame
         event Action<DashEvent> Dashed;
         event Action<ShockwaveEvent> Shockwave;
         event Action<HealEvent> Healed;
+        /// <summary>An egg started its Carrot Smash. See AbilityEvent for the rules.</summary>
+        event Action<AbilityEvent> AbilityStarted;
+        /// <summary>The swing of this egg ended (its time ran out, or the egg was crushed or removed).</summary>
+        event Action<Egg> AbilityEnded;
     }
 
     /// <summary>

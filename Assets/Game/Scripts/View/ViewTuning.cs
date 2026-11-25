@@ -9,8 +9,11 @@ namespace EasterGame
     {
         // ---- Camera ----
 
-        /// <summary>How steeply the camera looks down (90 would be straight down).</summary>
-        public static float CamElevationDeg = 56f;
+        /// <summary>
+        /// How steeply the camera looks down (90 would be straight down). Lower shows more of the egg's long
+        /// axis and lets the fit bring the camera closer, so eggs fill more of the screen.
+        /// </summary>
+        public static float CamElevationDeg = 46f;
         /// <summary>Vertical field of view on wide screens.</summary>
         public static float CamFovLandscape = 36f;
         /// <summary>Vertical field of view on tall (portrait) screens.</summary>
@@ -27,13 +30,13 @@ namespace EasterGame
         /// Extra room above the arena on wide screens, as a fraction of the screen height, so the top HUD does not
         /// cover the far rim. It fades out toward portrait screens (same blend as the field of view).
         /// </summary>
-        public static float CamFitTopInset = 0.05f;
+        public static float CamFitTopInset = 0.08f;
         /// <summary>Extra meters added to the rim radius when fitting.</summary>
         public static float CamFitPad = 0.15f;
         /// <summary>Shift of the look-at point along world Z.</summary>
         public static float CamTargetZ = 0f;
         /// <summary>Height of the plane the pointer is projected on (about the egg's middle).</summary>
-        public static float PointerPlaneHeight = 0.8f;
+        public static float PointerPlaneHeight = 1.0f;
         /// <summary>Near plane at this fraction of the distance to the nearest part of the arena, but never closer than CamMinNear.</summary>
         public static float CamNearFraction = 0.5f;
         public static float CamMinNear = 0.5f;
@@ -54,10 +57,12 @@ namespace EasterGame
 
         // ---- Input ----
 
-        /// <summary>Real seconds after the game starts running before presses count.</summary>
+        /// <summary>Real seconds after the game starts running before presses count (dash and ability alike).</summary>
         public static float InputStartDelay = 0.2f;
         /// <summary>A dash press waits this long for the sim to take it.</summary>
         public static float DashLatchSeconds = 0.4f;
+        /// <summary>An ability press waits this long for the sim to take it.</summary>
+        public static float AbilityLatchSeconds = 0.4f;
         /// <summary>The mouse counts as moved after this many pixels.</summary>
         public static float MouseMoveThresholdPx = 3f;
         /// <summary>A touch shorter than this is a tap.</summary>
@@ -112,15 +117,25 @@ namespace EasterGame
         public static float EggSmoothness = 0.65f;
         /// <summary>Egg views made ahead of time. More are made if needed.</summary>
         public static int EggPoolWarm = 14;
+        /// <summary>
+        /// The model is drawn this much wider than the egg's collision radius, so eggs read bigger on screen
+        /// (a few centimeters of overlap at the moment two eggs touch is not visible from this camera).
+        /// </summary>
+        public static float EggVisualScale = 1.08f;
         /// <summary>Face patch: lowest and highest point (egg units, body radius is 1) and half width in degrees.</summary>
-        public static float FaceY0 = 1.25f;
-        public static float FaceY1 = 2.35f;
-        public static float FaceHalfAngleDeg = 64f;
+        public static float FaceY0 = 1.0f;
+        public static float FaceY1 = 2.2f;
+        public static float FaceHalfAngleDeg = 66f;
         public static float FaceLift = 0.014f;
         /// <summary>The crack overlay is a slightly bigger copy of the egg.</summary>
         public static float CrackInflate = 1.008f;
-        /// <summary>The whole egg leans back, away from the camera, so its face tilts up toward the high camera.</summary>
-        public static float ViewTiltDeg = 12f;
+        /// <summary>
+        /// The whole egg leans back, away from the camera. That turns its face up toward the camera and
+        /// stretches the long axis across the screen, so the egg reads as an egg and not as a ball.
+        /// </summary>
+        public static float ViewTiltDeg = 20f;
+        /// <summary>Most renderers one egg view may own, effects included. The view tests check it.</summary>
+        public static int MaxRenderersPerEgg = 16;
 
         // ---- Egg motion ----
 
@@ -169,27 +184,144 @@ namespace EasterGame
         public static float CrackStage2 = 0.42f;
         public static float CrackStage3 = 0.18f;
 
-        // ---- Spin streaks and dizzy stars ----
+        // ---- Dizzy stars ----
 
-        /// <summary>
-        /// The streak band is a funnel round the foot of the egg (egg units): bottom and top height,
-        /// and its radius at each end (the shell itself is about 1 wide at the top of the band).
-        /// </summary>
-        public static float RibbonY0 = 0.30f;
-        public static float RibbonY1 = 1.05f;
-        public static float RibbonR0 = 0.55f;
-        public static float RibbonR1 = 1.28f;
-        /// <summary>The band turns this many times faster than the shell, plus a steady turn.</summary>
-        public static float RibbonSpeedMult = 1.7f;
-        public static float RibbonBaseSpin = 120f;
-        /// <summary>Speed (m/s) at which the streaks are fully visible.</summary>
-        public static float RibbonSpeedRef = 7f;
-        public static float RibbonMaxAlpha = 0.85f;
         /// <summary>Dizzy stars: how many circle the egg's top, how fast, and how big (fraction of the egg's radius).</summary>
         public static float HaloSpinDegPerSec = 200f;
         public static float HaloRadius = 0.85f;
-        public static float HaloHeight = 3.0f;
+        public static float HaloHeight = 3.05f;
         public static float HaloStarSize = 0.26f;
+
+        // ---- Spin effect: three stages driven by speed (slow, fast, dash), see concept art 14 ----
+
+        /// <summary>Speed (m/s) where the slow ribbons and ring reach full strength. They are faintly there at rest.</summary>
+        public static float SpinSlowFullSpeed = 3.5f;
+        public static float SpinIdleAlpha = 0.45f;
+        public static float SpinRingIdleAlpha = 0.30f;
+        public static float SpinRingMoveAlpha = 0.75f;
+        /// <summary>The fast stage (rainbow ribbons and ring, sparkles, blurred pattern) ramps in between these speeds.</summary>
+        public static float SpinFastFrom = 4.2f;
+        public static float SpinFastFull = 7.0f;
+        /// <summary>Above this speed an egg counts as dashing even with no dash flag (a hard knock).</summary>
+        public static float SpinDashSpeed = 11f;
+        /// <summary>How quickly the stage levels follow their targets, per second, rising and falling.</summary>
+        public static float SpinLevelRise = 12f;
+        public static float SpinLevelFall = 4.5f;
+        /// <summary>The shell pattern swaps to its blurred twin above SpinBlurOn and back below SpinBlurOff (fast level).</summary>
+        public static float SpinBlurOn = 0.55f;
+        public static float SpinBlurOff = 0.35f;
+        /// <summary>Width of the blur kernel on the pattern texture, in pixels each way (the texture is 256 wide).</summary>
+        public static int PatternBlurRadius = 26;
+        /// <summary>Enemies get this share of the player's effect strength, and a stunned egg this share of its fast stage.</summary>
+        public static float SpinEnemyScale = 0.6f;
+        public static float SpinStunScale = 0.3f;
+        /// <summary>How much of the egg's own color the white ribbons and the glow ring pick up (0 stays white).</summary>
+        public static float SpinTintMix = 0.35f;
+        /// <summary>Turn speeds in degrees per second: slow ribbons, fast ribbons, ground ring; plus a part per m/s of speed.</summary>
+        public static float SlowRibbonSpin = 240f;
+        public static float FastRibbonSpin = 620f;
+        public static float RingSpin = 200f;
+        public static float RibbonSpinPerSpeed = 28f;
+        /// <summary>Alpha limits of the effect parts at full strength.</summary>
+        public static float SlowRibbonAlpha = 1f;
+        public static float FastRibbonAlpha = 1f;
+        public static float FastRingAlpha = 0.95f;
+        /// <summary>Slow ribbons: how many, where they start and end (egg units), turns, width.</summary>
+        public static int SlowRibbonCount = 2;
+        public static float SlowRibbonY0 = 0.22f;
+        public static float SlowRibbonY1 = 1.30f;
+        public static float SlowRibbonTurns = 1.0f;
+        public static float SlowRibbonWidth = 0.38f;
+        /// <summary>Fast ribbons: they climb past the head and curl over it.</summary>
+        public static int FastRibbonCount = 3;
+        public static float FastRibbonY0 = 0.25f;
+        public static float FastRibbonY1 = 3.3f;
+        public static float FastRibbonTurns = 1.5f;
+        public static float FastRibbonWidth = 0.55f;
+        public static int RibbonSegments = 28;
+        /// <summary>The ribbon's width leans away from the egg by this angle (0 hugs the shell, 90 lies flat like a disc).</summary>
+        public static float RibbonFlareDeg = 35f;
+        /// <summary>Ribbons ride this much outside the shell (a factor, then a gap in egg units), never closer than the minimum.</summary>
+        public static float RibbonShellScale = 1.1f;
+        public static float RibbonShellGap = 0.16f;
+        public static float RibbonMinRadius = 0.5f;
+        /// <summary>Ground ring: outer radius as a multiple of the egg's radius, inner radius as a share of the outer, lift, pulse.</summary>
+        public static float SpinRingScale = 1.85f;
+        public static float SpinRingInner = 0.55f;
+        public static float SpinRingLift = 0.07f;
+        public static float SpinRingPulse = 0.05f;
+        public static float SpinRingPulseRate = 11f;
+        /// <summary>The fast ring turns this many times faster than the slow one, the other way round.</summary>
+        public static float FastRingSpinMult = 1.6f;
+        /// <summary>The slow ribbons fade by this share while the egg dashes.</summary>
+        public static float SpinSlowDashFade = 0.5f;
+        /// <summary>The spiral ribbons round the egg fade by this share in a dash (the comet trail takes over), and the pattern is sharp again above this dash level.</summary>
+        public static float DashRibbonFade = 0.6f;
+        public static float SpinDashSharp = 0.5f;
+        public static float SpinRingFastBoost = 1.1f;
+
+        // ---- Spin effect: dash stage (comet trail, afterimages, sparks at the base) ----
+
+        public static float DashLeanDeg = 30f;
+        /// <summary>Comet trail: ribbons wound round the line of travel, from the egg backward. Sizes in egg radii.</summary>
+        public static int TrailRibbons = 3;
+        public static int TrailSegments = 22;
+        public static float TrailTurns = 1.7f;
+        public static float TrailR0 = 0.75f;
+        public static float TrailR1 = 0.1f;
+        public static float TrailWidth = 0.09f;
+        public static float TrailLength = 4f;
+        public static float TrailHeight = 1.2f;
+        public static float TrailAlpha = 0.9f;
+        /// <summary>The trail's length at the start of a dash (a share of full), and enemies' trails (a share of the player's).</summary>
+        public static float TrailMinLength = 0.4f;
+        public static float TrailEnemyLength = 0.7f;
+        public static float TrailMinSpeed = 1.5f;
+        /// <summary>Afterimages: how many, the game time between them, the first one's alpha, the share each next one keeps, and shrink.</summary>
+        public static int AfterimageCount = 3;
+        public static float AfterimageGap = 0.06f;
+        public static float AfterimageAlpha = 0.4f;
+        public static float AfterimageFalloff = 0.6f;
+        public static float AfterimageShrink = 0.05f;
+        /// <summary>Sparks thrown off the base of a dashing egg, backward along the floor.</summary>
+        public static float DashSparkInterval = 0.05f;
+        public static int DashSparkCount = 2;
+        public static float DashSparkHeight = 0.12f;
+        /// <summary>Sideways scatter (a share of the backward direction), start distance behind the egg (egg radii), speed, lift and size.</summary>
+        public static float DashSparkSpread = 0.5f;
+        public static float DashSparkBehind = 0.6f;
+        public static float DashSparkSpeedMin = 3f;
+        public static float DashSparkSpeedMax = 7f;
+        public static float DashSparkLiftMin = 0.6f;
+        public static float DashSparkLiftMax = 2.2f;
+        public static float DashSparkSize = 1.3f;
+
+        // ---- Spin effect: sparkles that fly off a fast egg ----
+
+        /// <summary>Hard cap on live sparkles (one shared pool for every egg).</summary>
+        public static int SparkFieldSize = 40;
+        /// <summary>Sparkles per second at full fast level and at full dash level (player only).</summary>
+        public static float SparkleRateFast = 12f;
+        public static float SparkleRateDash = 24f;
+        public static float TwinkleLifeMin = 0.45f;
+        public static float TwinkleLifeMax = 0.8f;
+        public static float TwinkleSpeedMin = 1.2f;
+        public static float TwinkleSpeedMax = 3.2f;
+        /// <summary>Sparkle size as a share of the egg's radius.</summary>
+        /// <summary>Where sparkles start round the egg (radii from its axis, and heights), and how much of the egg's velocity they keep.</summary>
+        public static float TwinkleRadiusMin = 0.9f;
+        public static float TwinkleRadiusMax = 1.4f;
+        public static float TwinkleHeightMin = 0.3f;
+        public static float TwinkleHeightMax = 2.4f;
+        public static float TwinkleInherit = 0.3f;
+        /// <summary>Most sparkles one egg can owe after a long frame.</summary>
+        public static float SparkleBurstCap = 3f;
+        public static float TwinkleSizeMin = 0.16f;
+        public static float TwinkleSizeMax = 0.3f;
+        public static float TwinkleRise = 1.1f;
+        public static float TwinkleDrag = 2.2f;
+        public static float TwinkleRoll = 240f;
+        public static float TwinkleInner = 0.3f;
 
         // ---- Blob shadow and charger lane ----
 
@@ -340,7 +472,9 @@ namespace EasterGame
         public static float CrushStarLift = 0.3f;
         /// <summary>Hits only get a bright core when stronger than this.</summary>
         public static float HitStarCoreAbove = 0.45f;
-        public static float HitStarHeight = 0.8f;
+        public static float HitStarHeight = 1.05f;
+        /// <summary>Where an egg's middle is above the floor, in egg radii (shards and yolk start here when it is crushed).</summary>
+        public static float CrushCenterHeight = 1.3f;
         public static int CrushSparks = 6;
         public static int HitSparksBase = 3;
         public static float HitSparksPerIntensity = 5f;
@@ -389,7 +523,6 @@ namespace EasterGame
         public static float LaneFadeInPart = 0.5f;
         /// <summary>A newly cracked shell pops by this share of PulseKick.</summary>
         public static float CrackPulse = 0.6f;
-        public static float RibbonMinSpeed = 1f;
         public static float HaloStarSpin = 120f;
         /// <summary>The dizzy stars' orbit is flattened, to look right from a high camera.</summary>
         public static float HaloFlatten = 0.5f;
@@ -420,5 +553,69 @@ namespace EasterGame
         public static float WallStop = 0.05f;
         /// <summary>Hits weaker than this do not freeze the game.</summary>
         public static float MinStopIntensity = 0.15f;
+
+        // ---- Carrot Smash: the hammer, its trail and the feel of the swing (see concept art 10 and 11) ----
+
+        /// <summary>Hammers that can swing at once (one per egg with the ability; the player is the usual one).</summary>
+        public static int HammerSlots = 2;
+        /// <summary>Real time the hammer takes to pop in (it keeps growing during a hit-stop), and game time to pop away again at the end of the swing.</summary>
+        public static float HammerPopSeconds = 0.14f;
+        public static float HammerAwaySeconds = 0.16f;
+        /// <summary>The hammer starts at this share of its full size and pops up (with overshoot) to the full size.</summary>
+        public static float HammerPopFrom = 0.25f;
+        /// <summary>Height of the grip above the floor, in egg radii (about the middle of the egg).</summary>
+        public static float HammerHeight = 1.15f;
+        /// <summary>Hammer length as a share of the swing radius (1 means the far end of the head reaches the swing radius).</summary>
+        public static float HammerLength = 1f;
+        /// <summary>How glossy the stand-in hammer is (only used when the real model is missing).</summary>
+        public static float HammerSmoothness = 0.5f;
+        /// <summary>A swing that is still running counts as ended only once its state says so for this long (game seconds).</summary>
+        public static float AbilityEndGrace = 0.05f;
+        /// <summary>Where the middle of the carrot head sits along the hammer, as a share of its length (the puffs start there).</summary>
+        public static float HammerHeadAt = 0.75f;
+        /// <summary>The hammer's blob shadow: distance along the handle (share of the length), length and width (shares of it).</summary>
+        public static float HammerShadowAt = 0.75f;
+        public static float HammerShadowLong = 0.3f;
+        public static float HammerShadowWide = 0.5f;
+        public static float HammerShadowLift = 0.04f;
+        /// <summary>The swinging egg leans toward the hammer by this much, follows it at this rate, and spins this many times faster.</summary>
+        public static float AbilityLeanDeg = 24f;
+        public static float AbilityLeanFollow = 14f;
+        public static float AbilitySpinMult = 2.2f;
+        /// <summary>The arc trail: segments, the main band's arc and radii (shares of the swing radius), and how far below the grip it rides.</summary>
+        public static int AbilityTrailSegments = 26;
+        public static float AbilityTrailArc = 1.9f;
+        /// <summary>The trail starts this many radians behind the handle, at the carrot's trailing end, so the head does not hide it.</summary>
+        public static float AbilityTrailLag = 0.5f;
+        public static float AbilityTrailInner = 0.52f;
+        public static float AbilityTrailOuter = 0.98f;
+        public static float AbilityTrailDrop = 0.1f;
+        /// <summary>Thin streaks beside the main band: arc, width (share of the swing radius) and where they ride (shares of the radius).</summary>
+        public static float AbilityStreakArc = 3f;
+        public static float AbilityStreakWidth = 0.05f;
+        public static float AbilityStreakA = 0.96f;
+        public static float AbilityStreakB = 0.76f;
+        public static float AbilityStreakC = 0.6f;
+        /// <summary>Seconds the trail needs to melt away after the swing ends.</summary>
+        public static float AbilityTrailMelt = 0.2f;
+        /// <summary>How hard the swing shakes the camera at its start and at each hit, and the camera shove at a hit.</summary>
+        public static float AbilityStartShake = 0.25f;
+        public static float AbilityHitShake = 0.9f;
+        public static float AbilityHitKick = 0.3f;
+        /// <summary>Hit-stop on each hammer hit, in seconds.</summary>
+        public static float AbilityHitStop = 0.07f;
+        /// <summary>Big comic star on a hammer hit (meters), and how many sparks and puffs come with it.</summary>
+        public static float AbilityStarSize = 1.9f;
+        public static float AbilityStarHeight = 1.1f;
+        public static int AbilityHitSparks = 14;
+        public static float AbilitySparkSpeed = 1.4f;
+        public static int AbilityHitPuffs = 3;
+        /// <summary>The swing's first whoosh: a ring on the floor out to this share of the swing radius.</summary>
+        public static float AbilityStartRing = 0.7f;
+        /// <summary>The puff when the hammer pops away: how many, and how big (share of the swing radius).</summary>
+        public static int AbilityEndPuffs = 5;
+        public static float AbilityEndPuffSize = 0.16f;
+        /// <summary>Happy pop of the egg that starts a swing.</summary>
+        public static float AbilityPulse = 0.9f;
     }
 }

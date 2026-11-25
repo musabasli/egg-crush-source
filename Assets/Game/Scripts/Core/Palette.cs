@@ -56,7 +56,27 @@ namespace EasterGame
         public static readonly Color Puff = Hex(0xFFF1DC);
         public static readonly Color Telegraph = Hex(0xEE3A46);
 
+        // Ability (the carrot hammer) and spin effects
+        public static readonly Color Carrot = Hex(0xFF7A1A);
+        public static readonly Color CarrotLeaf = Hex(0x6FD12A);
+        public static readonly Color HammerWood = Hex(0xF2B56B);
+        public static readonly Color AbilityTrail = Hex(0xFFB01F);
+        public static readonly Color AbilityTrailHot = Hex(0xFFE96B);
+        public static readonly Color RibbonWhite = Hex(0xFFFDF5);
+        public static readonly Color RibbonPink = Hex(0xFF9AD5);
+        public static readonly Color RibbonBlue = Hex(0x8FD8FF);
+        public static readonly Color RibbonLilac = Hex(0xC9A7FF);
+        public static readonly Color RibbonYellow = Hex(0xFFE96B);
+        public static readonly Color RibbonMint = Hex(0x9FF0C8);
+
+        /// <summary>The pastel rainbow used by the fast spin ribbons and the ground ring, in order.</summary>
+        public static readonly Color[] RibbonColors =
+        {
+            RibbonPink, RibbonYellow, RibbonMint, RibbonBlue, RibbonLilac
+        };
+
         // UI
+        public static readonly Color UiAbility = Hex(0xFF7A1A);
         public static readonly Color UiPanel = Hex(0x4A2F63, 0.92f);
         public static readonly Color UiCard = Hex(0xFFF1DC);
         public static readonly Color UiCardHover = Hex(0xFFE23A);

@@ -16,7 +16,11 @@ using UnityEngine;
 //   gets the credit for both.
 //
 // Launch: an enemy knocked to LaunchSpeed or faster by a damaging hit credited to the player becomes a
-// projectile for LaunchDuration. Only the player's side turns enemies into projectiles; the player is never launched.
+// projectile for LaunchDuration. Only the player's side turns enemies into projectiles this way. The Carrot
+// Smash launches every egg it hits, with the swinging egg as launcher (see ArenaSim.Ability.cs).
+//
+// Armor: an egg that is swinging the hammer (Egg.IsUsingAbility) takes no damage, knockback, stun or launch
+// from anything inside the sim. Only the explicit IArenaSim.Damage call gets through.
 
 namespace EasterGame
 {
@@ -74,6 +78,8 @@ namespace EasterGame
 
             float toB = rawToB > 0f ? ApplyDamage(b, rawToB, a, creditForB, CrushCause.Impact, 0, true) : 0f;
             float toA = rawToA > 0f ? ApplyDamage(a, rawToA, b, creditForA, CrushCause.Impact, 0, true) : 0f;
+            StunFromDamage(b, toB);
+            StunFromDamage(a, toA);
             bool damaging = toA > 0f || toB > 0f;
 
             if (damaging || closing >= config.BumpEventMinSpeed)
@@ -89,6 +95,7 @@ namespace EasterGame
                 hit.Intensity01 = Intensity(closing);
                 hit.Damaging = damaging;
                 hit.Tick = tick;
+                hit.ByAbility = false;
                 EnqueueHit(hit);
             }
 
@@ -149,15 +156,15 @@ namespace EasterGame
 
         private float DamageMultiplier(Egg dealer)
         {
-            float multiplier = Mathf.Max(0f, dealer.Stats.ImpactDamage);
+            float multiplier = SafeClamp(dealer.Stats.ImpactDamage, 0f, MaxMultiplier);
             if (dealer.IsDashing)
             {
-                multiplier *= Mathf.Max(0f, dealer.Stats.DashDamageMult);
+                multiplier *= SafeClamp(dealer.Stats.DashDamageMult, 0f, MaxMultiplier);
             }
 
             if (dealer.IsLaunched)
             {
-                multiplier *= Mathf.Max(0f, config.LaunchDamageMult);
+                multiplier *= SafeClamp(config.LaunchDamageMult, 0f, MaxMultiplier);
             }
 
             return multiplier;
@@ -166,7 +173,12 @@ namespace EasterGame
         /// <summary>Extra speed away from the hit, per point of damage, divided by mass and capped. Then maybe launch.</summary>
         private void Knock(Egg victim, Vector2 direction, float damage, Egg credit)
         {
-            float push = Mathf.Min(config.KnockbackPerDamage * damage / MassOf(victim), Mathf.Max(0f, config.KnockbackCap));
+            if (victim.IsUsingAbility)
+            {
+                return;
+            }
+
+            float push = Mathf.Min(SafeClamp(config.KnockbackPerDamage, 0f, MaxMultiplier) * damage / MassOf(victim), SafeClamp(config.KnockbackCap, 0f, MaxSpeedLimit));
             if (push > 0f)
             {
                 victim.Velocity += direction * push;
@@ -177,7 +189,7 @@ namespace EasterGame
 
         private void TryLaunch(Egg victim, Egg credit)
         {
-            if (credit == null || !victim.Alive || config.LaunchDuration <= 0f)
+            if (credit == null || !victim.Alive || victim.IsUsingAbility || !(config.LaunchDuration > 0f))
             {
                 return;
             }
@@ -194,8 +206,30 @@ namespace EasterGame
             }
 
             bool wasLaunched = victim.IsLaunched;
-            victim.LaunchedTimeLeft = config.LaunchDuration;
+            victim.LaunchedTimeLeft = SafeClamp(config.LaunchDuration, 0f, MaxSeconds);
             victim.Launcher = credit;
+            if (!wasLaunched)
+            {
+                Enqueue(EventKind.Launched, victim);
+            }
+        }
+
+        /// <summary>Launch an egg no matter how fast it moves (the Carrot Smash), with this launcher.</summary>
+        private void ForceLaunch(Egg victim, Egg launcher)
+        {
+            float duration = SafeClamp(config.LaunchDuration, 0f, MaxSeconds);
+            if (!victim.Alive || victim.IsUsingAbility || !(duration > 0f))
+            {
+                return;
+            }
+
+            bool wasLaunched = victim.IsLaunched;
+            if (duration > victim.LaunchedTimeLeft)
+            {
+                victim.LaunchedTimeLeft = duration;
+            }
+
+            victim.Launcher = launcher;
             if (!wasLaunched)
             {
                 Enqueue(EventKind.Launched, victim);
@@ -205,9 +239,10 @@ namespace EasterGame
         // ---- Shell ----
 
         /// <summary>
-        /// Take shell from an egg and return how much was taken (zero if a grace blocked it). Records the
-        /// attacker for the kill credit window, stuns, starts the player's hurt grace, and queues a crush at zero.
+        /// Take shell from an egg and return how much was taken (zero if something blocked it). Records the
+        /// attacker for the kill credit window, starts the player's hurt grace, and queues a crush at zero.
         /// A null attacker (wall slam, anonymous damage) leaves the kill to the last attacker, if still recent.
+        /// With respectGrace, SpawnGrace, PlayerHurtGrace and the swing armor block it. Stun is up to the caller.
         /// </summary>
         private float ApplyDamage(Egg victim, float amount, Egg attacker, Egg credit, CrushCause cause, int chainDepth, bool respectGrace)
         {
@@ -218,7 +253,7 @@ namespace EasterGame
 
             if (respectGrace)
             {
-                if (victim.SpawnGraceLeft > 0f)
+                if (victim.SpawnGraceLeft > 0f || victim.IsUsingAbility)
                 {
                     return 0f;
                 }
@@ -229,27 +264,24 @@ namespace EasterGame
                 }
             }
 
+            if (amount > MaxAmount)
+            {
+                amount = MaxAmount;
+            }
+
             victim.Shell -= amount;
 
             if (victim.Team == Team.Player)
             {
-                victim.HurtGraceLeft = Mathf.Max(victim.HurtGraceLeft, config.PlayerHurtGrace);
+                victim.HurtGraceLeft = Mathf.Max(victim.HurtGraceLeft, SafeClamp(config.PlayerHurtGrace, 0f, MaxSeconds));
             }
 
             if (attacker != null && attacker != victim)
             {
-                victim.LastAttacker = attacker;
-                victim.AttackerCredit = credit;
-                victim.AttackerTimeLeft = Mathf.Max(0f, config.KillCreditWindow);
+                RecordAttacker(victim, attacker, credit);
             }
 
-            float stun = Mathf.Min(amount * Mathf.Max(0f, config.StunPerDamage), Mathf.Max(0f, config.StunCap));
-            if (stun > victim.StunLeft)
-            {
-                victim.StunLeft = stun;
-            }
-
-            if (victim.Shell <= 0f)
+            if (!(victim.Shell > 0f))
             {
                 victim.Shell = 0f;
                 victim.Alive = false;
@@ -266,9 +298,61 @@ namespace EasterGame
             return amount;
         }
 
+        /// <summary>Remember who hit this egg last and who scores if it is crushed soon.</summary>
+        private void RecordAttacker(Egg victim, Egg attacker, Egg credit)
+        {
+            victim.LastAttacker = attacker;
+            victim.AttackerCredit = credit;
+            victim.AttackerTimeLeft = SafeClamp(config.KillCreditWindow, 0f, MaxSeconds);
+        }
+
+        /// <summary>Stun for at least this long. The swing armor blocks it.</summary>
+        private static void Stun(Egg egg, float seconds)
+        {
+            if (egg.IsUsingAbility || !(seconds > egg.StunLeft))
+            {
+                return;
+            }
+
+            egg.StunLeft = seconds;
+        }
+
+        /// <summary>The stun that comes with losing shell: StunPerDamage per point, up to StunCap.</summary>
+        private void StunFromDamage(Egg egg, float damage)
+        {
+            if (!(damage > 0f))
+            {
+                return;
+            }
+
+            float seconds = Mathf.Min(damage * SafeClamp(config.StunPerDamage, 0f, MaxSeconds), SafeClamp(config.StunCap, 0f, MaxSeconds));
+            Stun(egg, seconds);
+        }
+
+        /// <summary>
+        /// Restore shell, never above MaxShell. A shell already above MaxShell is brought down to it. With a
+        /// broken MaxShell (NaN or negative) nothing changes.
+        /// </summary>
         private void HealInternal(Egg egg, float amount)
         {
-            float room = egg.Stats.MaxShell - egg.Shell;
+            float maxShell = egg.Stats.MaxShell;
+            if (!(maxShell >= 0f))
+            {
+                return;
+            }
+
+            if (maxShell > MaxAmount)
+            {
+                maxShell = MaxAmount;
+            }
+
+            if (egg.Shell > maxShell)
+            {
+                egg.Shell = maxShell;
+                return;
+            }
+
+            float room = maxShell - egg.Shell;
             float gained = amount < room ? amount : room;
             if (!(gained > 0f))
             {
@@ -290,11 +374,12 @@ namespace EasterGame
             float damage = 0f;
             if (speed > config.WallSlamMinSpeed && egg.WallSlamCooldownLeft <= 0f)
             {
-                float raw = (speed - config.WallSlamMinSpeed) * Mathf.Max(0f, config.WallSlamDamagePerSpeed) * Mathf.Max(0f, egg.Stats.WallSlamTaken);
+                float raw = (speed - config.WallSlamMinSpeed) * SafeClamp(config.WallSlamDamagePerSpeed, 0f, MaxMultiplier) * SafeClamp(egg.Stats.WallSlamTaken, 0f, MaxMultiplier);
                 damage = ApplyDamage(egg, raw, null, null, CrushCause.WallSlam, 0, true);
+                StunFromDamage(egg, damage);
                 if (damage > 0f)
                 {
-                    egg.WallSlamCooldownLeft = Mathf.Max(0f, config.WallSlamCooldown);
+                    egg.WallSlamCooldownLeft = SafeClamp(config.WallSlamCooldown, 0f, MaxSeconds);
                 }
             }
 
@@ -346,14 +431,16 @@ namespace EasterGame
                     continue;
                 }
 
-                if (credit.Stats.HealOnCrush > 0f)
+                float heal = SafeClamp(credit.Stats.HealOnCrush, 0f, MaxAmount);
+                if (heal > 0f)
                 {
-                    HealInternal(credit, credit.Stats.HealOnCrush);
+                    HealInternal(credit, heal);
                 }
 
-                if (credit.Stats.CrushShockwaveRadius > 0f)
+                float shockwaveRadius = SafeClamp(credit.Stats.CrushShockwaveRadius, 0f, MaxRadius * 10f);
+                if (shockwaveRadius > 0f)
                 {
-                    ReleaseShockwave(credit, victim.Position, credit.Stats.CrushShockwaveRadius, crush.ChainDepth + 1);
+                    ReleaseShockwave(credit, victim.Position, shockwaveRadius, crush.ChainDepth + 1);
                 }
             }
 
@@ -372,12 +459,15 @@ namespace EasterGame
             wave.Radius = radius;
             EnqueueShockwave(wave);
 
-            float edgePush = Mathf.Clamp01(config.ShockwaveEdgePush);
+            float edgePush = SafeClamp(config.ShockwaveEdgePush, 0f, 1f);
+            float push = SafeClamp(config.ShockwavePush, 0f, MaxSpeedLimit);
+            float damage = SafeClamp(config.ShockwaveDamage, 0f, MaxAmount);
             for (int i = 0; i < eggs.Count; i++)
             {
                 Egg egg = eggs[i];
-                if (!egg.Alive || egg == source || egg.Team == source.Team)
+                if (!egg.Alive || egg == source || egg.Team == source.Team || egg.IsUsingAbility)
                 {
+                    // A swinging egg shrugs the shockwave off entirely.
                     continue;
                 }
 
@@ -391,9 +481,10 @@ namespace EasterGame
 
                 Vector2 direction = distance > 1e-5f ? delta / distance : egg.Facing;
                 float falloff = Mathf.Lerp(1f, edgePush, distance / reach);
-                egg.Velocity += direction * (config.ShockwavePush * falloff / MassOf(egg));
+                egg.Velocity += direction * (push * falloff / MassOf(egg));
 
-                float dealt = ApplyDamage(egg, config.ShockwaveDamage, source, source, CrushCause.Shockwave, chainDepth, true);
+                float dealt = ApplyDamage(egg, damage, source, source, CrushCause.Shockwave, chainDepth, true);
+                StunFromDamage(egg, dealt);
                 if (dealt > 0f)
                 {
                     TryLaunch(egg, source);

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -156,15 +157,21 @@ namespace EasterGame
 
         public float RecoverTime = 0.9f;
 
-        /// <summary>The distance it likes to keep while circling.</summary>
-        public float StandOffDistance = 4.2f;
+        /// <summary>The distance it likes to keep while circling (center to center, the eggs are large).</summary>
+        public float StandOffDistance = 4.4f;
 
         /// <summary>It only winds up when the player is between these two distances.</summary>
-        public float StrikeMinDistance = 2f;
-        public float StrikeMaxDistance = 5.8f;
+        public float StrikeMinDistance = 2.4f;
+        public float StrikeMaxDistance = 5.4f;
 
         public float RoamTimeMin = 0.7f;
         public float RoamTimeMax = 1.5f;
+
+        /// <summary>
+        /// Called when a wind-up starts (the audio plays its warning). It runs inside the sim step and must be quick.
+        /// The wave director sets it on every charger it spawns.
+        /// </summary>
+        public Action<Egg> WindupStarted;
 
         private readonly int orbitSign;
         private Stage stage = Stage.Roam;
@@ -211,6 +218,10 @@ namespace EasterGame
                         timer = 0f;
                         windup = 0f;
                         aim = directionToPlayer;
+                        if (WindupStarted != null)
+                        {
+                            WindupStarted(self);
+                        }
                     }
 
                     break;

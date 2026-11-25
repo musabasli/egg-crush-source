@@ -1,13 +1,28 @@
 using UnityEngine;
+using UnityEngine.Events;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace EasterGame
 {
+    /// <summary>The look of a menu button. All colors come from the Palette.</summary>
+    internal enum ButtonStyle
+    {
+        /// <summary>The main button of a screen: yolk yellow.</summary>
+        Primary,
+
+        /// <summary>A normal button: cream.</summary>
+        Secondary,
+
+        /// <summary>A switch that is turned off: dull.</summary>
+        Muted
+    }
+
     /// <summary>
     /// Builders for runtime uGUI: rect transforms, images, legacy Text and buttons, all colored from the Palette.
     /// A Text made with AddComponent has no font (the editor assigns one only when a component is added by hand),
     /// so every text gets the built-in LegacyRuntime font here. Bars and panels use one rounded 9-sliced sprite
-    /// that is drawn into a texture once, so no art files are needed.
+    /// and a round one, both drawn into a texture once, so no art files are needed.
     /// </summary>
     internal static class UiKit
     {
@@ -26,6 +41,7 @@ namespace EasterGame
 
         private static Font font;
         private static Sprite rounded;
+        private static Sprite circle;
 
         /// <summary>The built-in dynamic font. It is part of every build, including WebGL.</summary>
         public static Font Font
@@ -55,6 +71,20 @@ namespace EasterGame
                 }
 
                 return rounded;
+            }
+        }
+
+        /// <summary>A white disc for round buttons. With Image.Type.Filled it also draws the radial cooldown.</summary>
+        public static Sprite Circle
+        {
+            get
+            {
+                if (circle == null)
+                {
+                    circle = BuildCircle();
+                }
+
+                return circle;
             }
         }
 
@@ -121,6 +151,23 @@ namespace EasterGame
             rt.anchoredPosition = position;
         }
 
+        /// <summary>A child that fills its parent.</summary>
+        public static RectTransform Fill(RectTransform parent, string name)
+        {
+            RectTransform rt = Rect(name, parent);
+            Stretch(rt);
+            return rt;
+        }
+
+        /// <summary>A text placed by fractions of its parent.</summary>
+        public static Text AddLabel(RectTransform parent, string name, float xMin, float yMin, float xMax, float yMax,
+            string content, int size, Color color, TextAnchor alignment, bool shadow)
+        {
+            RectTransform rt = Rect(name, parent);
+            SetAnchors(rt, xMin, yMin, xMax, yMax);
+            return AddText(rt, content, size, color, alignment, shadow);
+        }
+
         // ---- Graphics ----
 
         /// <summary>Add an Image. With a sprite it is drawn sliced. Not a raycast target unless a button makes it one.</summary>
@@ -130,6 +177,27 @@ namespace EasterGame
             image.sprite = sprite;
             image.type = sprite != null ? Image.Type.Sliced : Image.Type.Simple;
             image.color = color;
+            image.raycastTarget = false;
+            return image;
+        }
+
+        /// <summary>Add a plain (not sliced) Image with a sprite, for discs and radial fills.</summary>
+        public static Image AddDisc(RectTransform rt, Color color)
+        {
+            Image image = rt.gameObject.AddComponent<Image>();
+            image.sprite = Circle;
+            image.type = Image.Type.Simple;
+            image.color = color;
+            image.raycastTarget = false;
+            return image;
+        }
+
+        /// <summary>Add a RawImage that shows a texture as it is. Not a raycast target.</summary>
+        public static RawImage AddRawImage(RectTransform rt, Texture texture, Color tint)
+        {
+            RawImage image = rt.gameObject.AddComponent<RawImage>();
+            image.texture = texture;
+            image.color = tint;
             image.raycastTarget = false;
             return image;
         }
@@ -173,7 +241,17 @@ namespace EasterGame
             target.color = Palette.Neutral;
             button.targetGraphic = target;
             button.transition = Selectable.Transition.ColorTint;
+            SetButtonColors(button, normal, highlighted, pressed);
 
+            Navigation navigation = button.navigation;
+            navigation.mode = Navigation.Mode.None;
+            button.navigation = navigation;
+            return button;
+        }
+
+        /// <summary>Give a button its three colors again (for a switch that changes its look).</summary>
+        public static void SetButtonColors(Button button, Color normal, Color highlighted, Color pressed)
+        {
             ColorBlock colors = button.colors;
             colors.normalColor = normal;
             colors.highlightedColor = highlighted;
@@ -185,11 +263,38 @@ namespace EasterGame
             colors.colorMultiplier = 1f;
             colors.fadeDuration = 0.08f;
             button.colors = colors;
+        }
 
-            Navigation navigation = button.navigation;
-            navigation.mode = Navigation.Mode.None;
-            button.navigation = navigation;
-            return button;
+        /// <summary>A rounded button with a text label, anchored inside its parent.</summary>
+        public static UiButton AddTextButton(RectTransform parent, string name, string content, int size, ButtonStyle style, UnityAction onClick)
+        {
+            RectTransform rt = Rect(name, parent);
+            Image image = AddImage(rt, Palette.Neutral, Rounded);
+            Button button = AddButton(rt, image, Palette.Neutral, Palette.Neutral, Palette.Neutral);
+            RectTransform labelRect = Rect("Label", rt);
+            Stretch(labelRect);
+            Text label = AddText(labelRect, content, size, Palette.UiTextDark, TextAnchor.MiddleCenter, false);
+            if (onClick != null)
+            {
+                button.onClick.AddListener(onClick);
+            }
+
+            UiButton result = new UiButton(rt, image, button, label);
+            result.SetStyle(style);
+            return result;
+        }
+
+        /// <summary>
+        /// Call action the moment a pointer goes down on the object, not when it is released. It needs a graphic
+        /// on the object that is a raycast target. It uses an EventTrigger, so no script of ours is involved.
+        /// </summary>
+        public static void AddPressHandler(GameObject target, UnityAction action)
+        {
+            EventTrigger trigger = target.AddComponent<EventTrigger>();
+            EventTrigger.Entry entry = new EventTrigger.Entry();
+            entry.eventID = EventTriggerType.PointerDown;
+            entry.callback.AddListener(delegate { action(); });
+            trigger.triggers.Add(entry);
         }
 
         /// <summary>Set the text only if it differs, so an unchanged label costs no mesh rebuild and no garbage.</summary>
@@ -204,15 +309,11 @@ namespace EasterGame
             return true;
         }
 
-        // ---- Sprite ----
+        // ---- Sprites ----
 
         private static Sprite BuildRounded()
         {
-            Texture2D texture = new Texture2D(SpriteSize, SpriteSize, TextureFormat.RGBA32, false);
-            texture.name = "EasterGame.UiRounded";
-            texture.wrapMode = TextureWrapMode.Clamp;
-            texture.filterMode = FilterMode.Bilinear;
-
+            Texture2D texture = NewTexture("EasterGame.UiRounded");
             Color32 white = Palette.Neutral;
             Color32[] pixels = new Color32[SpriteSize * SpriteSize];
             float half = SpriteSize * 0.5f;
@@ -245,6 +346,177 @@ namespace EasterGame
                 border);
             sprite.name = "EasterGame.UiRounded";
             return sprite;
+        }
+
+        private static Sprite BuildCircle()
+        {
+            Texture2D texture = NewTexture("EasterGame.UiCircle");
+            Color32 white = Palette.Neutral;
+            Color32[] pixels = new Color32[SpriteSize * SpriteSize];
+            float half = SpriteSize * 0.5f;
+            for (int y = 0; y < SpriteSize; y++)
+            {
+                for (int x = 0; x < SpriteSize; x++)
+                {
+                    float dx = x + 0.5f - half;
+                    float dy = y + 0.5f - half;
+                    float distance = Mathf.Sqrt(dx * dx + dy * dy) - (half - 0.5f);
+                    Color32 pixel = white;
+                    pixel.a = (byte)Mathf.RoundToInt(Mathf.Clamp01(0.5f - distance) * 255f);
+                    pixels[y * SpriteSize + x] = pixel;
+                }
+            }
+
+            texture.SetPixels32(pixels);
+            texture.Apply(false, true);
+
+            Sprite sprite = Sprite.Create(
+                texture,
+                new Rect(0f, 0f, SpriteSize, SpriteSize),
+                new Vector2(0.5f, 0.5f),
+                100f,
+                0,
+                SpriteMeshType.FullRect);
+            sprite.name = "EasterGame.UiCircle";
+            return sprite;
+        }
+
+        private static Texture2D NewTexture(string name)
+        {
+            Texture2D texture = new Texture2D(SpriteSize, SpriteSize, TextureFormat.RGBA32, false);
+            texture.name = name;
+            texture.wrapMode = TextureWrapMode.Clamp;
+            texture.filterMode = FilterMode.Bilinear;
+            return texture;
+        }
+    }
+
+    /// <summary>A rounded text button with a look that can change (a SOUND switch turns dull when it is off).</summary>
+    internal sealed class UiButton
+    {
+        public readonly RectTransform Rect;
+        public readonly Image Image;
+        public readonly Button Button;
+        public readonly Text Label;
+
+        public UiButton(RectTransform rect, Image image, Button button, Text label)
+        {
+            Rect = rect;
+            Image = image;
+            Button = button;
+            Label = label;
+        }
+
+        public void SetLabel(string content)
+        {
+            UiKit.SetText(Label, content);
+        }
+
+        public void SetStyle(ButtonStyle style)
+        {
+            Color normal;
+            Color highlight;
+            Color labelColor = Palette.UiTextDark;
+            switch (style)
+            {
+                case ButtonStyle.Primary:
+                    normal = Palette.UiAccent;
+                    highlight = Palette.UiCardHover;
+                    break;
+                case ButtonStyle.Muted:
+                    normal = Palette.Mix(Palette.UiCard, Palette.UiTextDark, 0.5f);
+                    highlight = Palette.Mix(Palette.UiCard, Palette.UiTextDark, 0.3f);
+                    labelColor = Palette.UiText;
+                    break;
+                default:
+                    normal = Palette.UiCard;
+                    highlight = Palette.UiAccent;
+                    break;
+            }
+
+            UiKit.SetButtonColors(Button, normal, highlight, Palette.Mix(highlight, Palette.UiTextDark, 0.2f));
+            if (Label.color != labelColor)
+            {
+                Label.color = labelColor;
+            }
+        }
+    }
+
+    /// <summary>A full screen or card sized group that fades in and out and is switched off when invisible.</summary>
+    internal sealed class UiPanel
+    {
+        public readonly RectTransform Rect;
+        private readonly CanvasGroup group;
+        private readonly bool canInteract;
+        private float target;
+        private bool interactive;
+
+        public UiPanel(RectTransform rect, bool canInteract)
+        {
+            Rect = rect;
+            this.canInteract = canInteract;
+            group = rect.gameObject.AddComponent<CanvasGroup>();
+            group.alpha = 0f;
+            group.interactable = false;
+            group.blocksRaycasts = false;
+        }
+
+        /// <summary>True while the panel is on screen, including while it fades in or out.</summary>
+        public bool Visible
+        {
+            get { return Rect.gameObject.activeSelf; }
+        }
+
+        /// <summary>True when the panel has been asked to show (it may still be fading in).</summary>
+        public bool Wanted
+        {
+            get { return target > 0.5f; }
+        }
+
+        public float Alpha
+        {
+            get { return group.alpha; }
+        }
+
+        public void Show(bool on)
+        {
+            target = on ? 1f : 0f;
+            Apply();
+        }
+
+        public void Snap()
+        {
+            group.alpha = target;
+            Apply();
+        }
+
+        public void Tick(float dt)
+        {
+            if (group.alpha == target)
+            {
+                return;
+            }
+
+            group.alpha = Mathf.MoveTowards(group.alpha, target, dt / Mathf.Max(0.01f, GameTuning.ScreenFade));
+            Apply();
+        }
+
+        private void Apply()
+        {
+            bool visible = group.alpha > 0.001f || target > 0f;
+            if (Rect.gameObject.activeSelf != visible)
+            {
+                Rect.gameObject.SetActive(visible);
+            }
+
+            // Only a panel that is on and allowed to take input blocks clicks, so nothing fading out can.
+            bool wantInput = canInteract && target > 0.5f;
+            if (wantInput != interactive)
+            {
+                interactive = wantInput;
+                group.interactable = wantInput;
+                group.blocksRaycasts = wantInput;
+            }
         }
     }
 }

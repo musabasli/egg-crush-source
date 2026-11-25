@@ -1,5 +1,3 @@
-using System.Globalization;
-using System.Text;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools.Constraints;
@@ -11,62 +9,13 @@ namespace EasterGame.Tests
     {
         private const float Dt = ArenaConfig.FixedDt;
 
-        /// <summary>A small battle with every rule switched on: bowl, drag, spin kicks, dashes, launches, heal and shockwave.</summary>
-        private static ArenaSim BuildBattle()
-        {
-            ArenaSim sim = new ArenaSim(new ArenaConfig());
-            EggStats player = EggPresets.Player();
-            player.MaxShell = 400f;
-            player.HealOnCrush = 4f;
-            player.CrushShockwaveRadius = 2f;
-            sim.Spawn(EggKind.Player, Team.Player, player, Vector2.zero, Vector2.zero, new ChaseBrain(Team.Enemy), 1);
-            sim.Spawn(EggKind.Chaser, Team.Enemy, EggPresets.Chaser(), new Vector2(6f, 0f), Vector2.zero, new ChaseBrain(Team.Player), 1);
-            sim.Spawn(EggKind.Chaser, Team.Enemy, EggPresets.Chaser(), new Vector2(-6f, 1f), Vector2.zero, new ChaseBrain(Team.Player), -1);
-            sim.Spawn(EggKind.Charger, Team.Enemy, EggPresets.Charger(), new Vector2(0f, 6f), Vector2.zero, new ChaseBrain(Team.Player), 1);
-            sim.Spawn(EggKind.Tank, Team.Enemy, EggPresets.Tank(), new Vector2(0f, -6f), Vector2.zero, new ChaseBrain(Team.Player), -1);
-            sim.Spawn(EggKind.Chaser, Team.Enemy, EggPresets.Chaser(), new Vector2(4f, 4f), new Vector2(-3f, 2f), new ChaseBrain(Team.Player), 1);
-            return sim;
-        }
-
-        private static string Snapshot(ArenaSim sim, EventLog log)
-        {
-            StringBuilder text = new StringBuilder();
-            text.Append("tick ").Append(sim.Tick).Append(" alpha ").Append(F(sim.Alpha)).Append('\n');
-            for (int i = 0; i < sim.Eggs.Count; i++)
-            {
-                Egg egg = sim.Eggs[i];
-                text.Append(egg.Id)
-                    .Append(" p ").Append(F(egg.Position.x)).Append(' ').Append(F(egg.Position.y))
-                    .Append(" v ").Append(F(egg.Velocity.x)).Append(' ').Append(F(egg.Velocity.y))
-                    .Append(" f ").Append(F(egg.Facing.x)).Append(' ').Append(F(egg.Facing.y))
-                    .Append(" shell ").Append(F(egg.Shell))
-                    .Append(" dash ").Append(F(egg.DashCooldownLeft)).Append(' ').Append(F(egg.DashTimeLeft))
-                    .Append(" stun ").Append(F(egg.StunLeft))
-                    .Append(" launch ").Append(F(egg.LaunchedTimeLeft))
-                    .Append('\n');
-            }
-
-            text.Append(string.Join(",", log.Order.ToArray())).Append('\n');
-            for (int i = 0; i < log.Hits.Count; i++)
-            {
-                HitEvent hit = log.Hits[i];
-                text.Append(hit.Tick).Append(':').Append(F(hit.ClosingSpeed)).Append('/').Append(F(hit.DamageToA)).Append('/').Append(F(hit.DamageToB)).Append(';');
-            }
-
-            return text.ToString();
-        }
-
-        private static string F(float value)
-        {
-            return value.ToString("R", CultureInfo.InvariantCulture);
-        }
-
         [Test]
         public void TwoIdenticalRuns_ProduceIdenticalState()
         {
-            ArenaSim first = BuildBattle();
+            // Every rule on, the Carrot Smash included (2 s cooldown so it swings several times).
+            ArenaSim first = SimTestUtil.BuildBattle(true, 2f);
             EventLog firstLog = new EventLog(first);
-            ArenaSim second = BuildBattle();
+            ArenaSim second = SimTestUtil.BuildBattle(true, 2f);
             EventLog secondLog = new EventLog(second);
             float[] frames = { 0.016f, 0.017f, 0.033f, 0.007f, 0.1f };
 
@@ -83,8 +32,13 @@ namespace EasterGame.Tests
             }
 
             Assert.Greater(firstLog.Hits.Count, 0, "The battle actually fought");
+            Assert.Greater(firstLog.AbilityStarts.Count, 0, "The hammer swung");
             Assert.Greater(first.Tick, 1000);
-            Assert.AreEqual(Snapshot(first, firstLog), Snapshot(second, secondLog));
+            Assert.AreEqual(SimTestUtil.Snapshot(first, firstLog), SimTestUtil.Snapshot(second, secondLog));
+
+            // The integrity seal only reads: a whole honest battle with every rule on never trips it.
+            Assert.IsTrue(first.StateIntact, "An honest battle is never marked");
+            Assert.IsTrue(second.StateIntact);
         }
 
         [Test]
@@ -195,7 +149,7 @@ namespace EasterGame.Tests
         [Category("UnityOnly")]
         public void Step_DoesNotAllocate_AfterWarmUp()
         {
-            ArenaSim sim = BuildBattle();
+            ArenaSim sim = SimTestUtil.BuildBattle(true, 0.6f);
             EventCounter counter = new EventCounter(sim);
             for (int i = 0; i < 120; i++)
             {
@@ -211,33 +165,6 @@ namespace EasterGame.Tests
             }, Is.Not.AllocatingGCMemory());
 
             Assert.Greater(counter.Total, 0);
-        }
-
-        /// <summary>Counts events without allocating.</summary>
-        private sealed class EventCounter
-        {
-            public int Total;
-
-            public EventCounter(IArenaSim sim)
-            {
-                sim.Spawned += OnEgg;
-                sim.Removed += OnEgg;
-                sim.Launched += OnEgg;
-                sim.Hit += OnHit;
-                sim.WallSlam += OnWallSlam;
-                sim.Crushed += OnCrush;
-                sim.Dashed += OnDash;
-                sim.Shockwave += OnShockwave;
-                sim.Healed += OnHeal;
-            }
-
-            private void OnEgg(Egg egg) { Total++; }
-            private void OnHit(HitEvent e) { Total++; }
-            private void OnWallSlam(WallSlamEvent e) { Total++; }
-            private void OnCrush(CrushEvent e) { Total++; }
-            private void OnDash(DashEvent e) { Total++; }
-            private void OnShockwave(ShockwaveEvent e) { Total++; }
-            private void OnHeal(HealEvent e) { Total++; }
         }
     }
 }

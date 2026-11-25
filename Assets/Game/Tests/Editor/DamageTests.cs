@@ -452,5 +452,27 @@ namespace EasterGame.Tests
             Assert.AreSame(player, crush.Credit);
             Assert.AreEqual(1, log.WallSlams.Count);
         }
+
+        [Test]
+        public void Heal_NeverLeavesShellAboveMaxShell()
+        {
+            ArenaSim sim = new ArenaSim(SimTestUtil.QuietConfig());
+            Egg egg = SimTestUtil.SpawnEnemy(sim, Vector2.zero, Vector2.zero, SimTestUtil.Stats(1f, 0.5f, 30f));
+            egg.Shell = 10f;
+
+            sim.Heal(egg, float.PositiveInfinity);
+            Assert.AreEqual(30f, egg.Shell);
+
+            sim.Heal(egg, float.NaN);
+            Assert.AreEqual(30f, egg.Shell);
+
+            egg.Stats.MaxShell = 20f;
+            sim.Heal(egg, 5f);
+            Assert.AreEqual(20f, egg.Shell, "Brought down to a lowered MaxShell");
+
+            egg.Stats.MaxShell = float.NaN;
+            sim.Heal(egg, 5f);
+            Assert.AreEqual(20f, egg.Shell, "A broken MaxShell changes nothing");
+        }
     }
 }

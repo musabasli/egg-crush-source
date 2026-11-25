@@ -85,6 +85,17 @@ namespace EasterGame
         /// <summary>A dash request made during cooldown is remembered for this long.</summary>
         public float DashBuffer = 0.15f;
 
+        // ---- Active ability: the Carrot Smash (only for eggs with Stats.AbilityCooldown above zero) ----
+
+        /// <summary>How long one swing lasts.</summary>
+        public float AbilityDuration = 0.5f;
+        /// <summary>How many full circles the hammer sweeps during one swing.</summary>
+        public float AbilityTurns = 1f;
+        /// <summary>Speed given to an egg hit by the swing, straight away from the user, divided by the square root of its mass.</summary>
+        public float AbilityKnockback = 13f;
+        /// <summary>Stun given to an egg hit by the swing.</summary>
+        public float AbilityStun = 0.6f;
+
         // ---- Crush shockwave (only for eggs with Stats.CrushShockwaveRadius above zero) ----
 
         public float ShockwavePush = 7f;

@@ -81,7 +81,7 @@ namespace EasterGame
         {
             bool chained = chainDepth > 0;
             float floor = arena.HeightAt(pos);
-            Vector3 center = new Vector3(pos.x, floor + eggRadius * 1.1f, pos.y);
+            Vector3 center = new Vector3(pos.x, floor + eggRadius * ViewTuning.CrushCenterHeight, pos.y);
             Vector3 inherit = new Vector3(vel.x, 0f, vel.y) * ViewTuning.ShardInherit;
             Material shardMat = assets.ShardMaterial(tint);
 
@@ -143,6 +143,47 @@ namespace EasterGame
             Vector3 at = new Vector3(point.x, arena.HeightAt(point) + ViewTuning.HitStarHeight, point.y);
             Star(at, Mathf.Lerp(ViewTuning.HitStarMin, ViewTuning.HitStarMax, it), it > ViewTuning.HitStarCoreAbove);
             Sparks(at, ViewTuning.HitSparksBase + (int)(it * ViewTuning.HitSparksPerIntensity), 1f);
+        }
+
+        /// <summary>The carrot hammer landed on an egg: a huge comic star with a white core, a burst of sparks and a few puffs.</summary>
+        public void AbilityHit(Vector2 point)
+        {
+            Vector3 at = new Vector3(point.x, arena.HeightAt(point) + ViewTuning.AbilityStarHeight, point.y);
+            Star(at, ViewTuning.AbilityStarSize, true);
+            Sparks(at, ViewTuning.AbilityHitSparks, ViewTuning.AbilitySparkSpeed);
+            Poof(at, ViewTuning.PuffSizeMax, ViewTuning.AbilityHitPuffs);
+        }
+
+        /// <summary>A ring of puffs round a point (the hammer popping away) with a few sparks in the middle.</summary>
+        public void Poof(Vector3 at, float size, int count)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                float ang = rng.Range(0f, Mathf.PI * 2f);
+                Vector3 outward = new Vector3(Mathf.Cos(ang), 0f, Mathf.Sin(ang));
+                Item it = Take(Kind.Puff, assets.SphereMesh, assets.Puff);
+                it.Pos = at + outward * (size * ViewTuning.ShardSpawnRadius);
+                it.Vel = outward * ViewTuning.PuffPush + Vector3.up * ViewTuning.PuffRise;
+                it.Size = size * rng.Range(0.8f, 1.2f);
+                it.Life = ViewTuning.PuffLife;
+            }
+        }
+
+        /// <summary>Sparks thrown backward along the floor from the base of a dashing egg.</summary>
+        public void DashSparks(Vector2 pos, Vector2 backward, float eggRadius, int count)
+        {
+            Vector3 at = new Vector3(pos.x, arena.HeightAt(pos) + ViewTuning.DashSparkHeight, pos.y);
+            for (int i = 0; i < count; i++)
+            {
+                float side = rng.Range(-ViewTuning.DashSparkSpread, ViewTuning.DashSparkSpread);
+                Vector3 back = new Vector3(backward.x - backward.y * side, 0f, backward.y + backward.x * side);
+                Item it = Take(Kind.Spark, assets.SphereMesh, assets.Spark);
+                it.Pos = at + back * (eggRadius * ViewTuning.DashSparkBehind);
+                it.Vel = back * rng.Range(ViewTuning.DashSparkSpeedMin, ViewTuning.DashSparkSpeedMax)
+                    + Vector3.up * rng.Range(ViewTuning.DashSparkLiftMin, ViewTuning.DashSparkLiftMax);
+                it.Size = rng.Range(ViewTuning.SparkSizeMin, ViewTuning.SparkSizeMax) * ViewTuning.DashSparkSize;
+                it.Life = ViewTuning.SparkLife * rng.Range(1f - ViewTuning.SparkLifeJitter, 1f + ViewTuning.SparkLifeJitter);
+            }
         }
 
         /// <summary>An egg hit the rim: a puff off the wall and a few sparks.</summary>

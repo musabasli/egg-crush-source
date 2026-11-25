@@ -7,7 +7,7 @@ namespace EasterGame
     /// <summary>The phases of a session. State is a public property of GameFlow.</summary>
     public enum GameState
     {
-        /// <summary>The arena with the player's egg behind the title card. Nothing moves.</summary>
+        /// <summary>The main menu: the painting, the logo and the buttons. Nothing moves in the arena behind it.</summary>
         Title = 0,
 
         /// <summary>A wave is on.</summary>
@@ -21,14 +21,21 @@ namespace EasterGame
         /// <summary>The player's egg broke. A short slow motion beat, then the game over card.</summary>
         Dying = 4,
 
-        GameOver = 5
+        GameOver = 5,
+
+        /// <summary>The how to play card, opened from the main menu.</summary>
+        HowToPlay = 6
     }
 
     /// <summary>
-    /// The game loop: title, waves, upgrade picks, score, death and restart. The GameRunner calls Tick
+    /// The game loop: menu, waves, upgrade picks, score, death and restart. The GameRunner calls Tick
     /// every frame and advances the simulation itself, scaled by SimTimeScale and only while SimRunning is true.
     /// This class never advances the sim and never changes the engine's global time scale. Everything it needs to be driven from a
-    /// script is public: StartRun, SetPaused, ChooseUpgrade, State, Wave, Score.
+    /// script is public: StartRun, SetPaused, ChooseUpgrade, GoToMenu, State, Wave, Score.
+    ///
+    /// It also watches the run (client side anti-cheat, see the Security folder): a masked score, a clock check, and
+    /// plausibility checks. A run that fails one is marked as tampered, saves no best score, and the game over
+    /// card says so. None of this class is a MonoBehaviour, so nothing here can be called by name from the web page.
     /// </summary>
     public sealed class GameFlow : IGameFlow, IDisposable
     {
@@ -36,8 +43,10 @@ namespace EasterGame
 
         private readonly IArenaSim sim;
         private readonly IGameHud hud;
+        private readonly AudioDirector audio;
         private readonly WaveDirector director;
-        private readonly RunStats stats = new RunStats();
+        private readonly RunStats stats;
+        private readonly RunGuard guard = new RunGuard();
         private readonly UpgradeDef[] offers = new UpgradeDef[OfferSlots];
         private readonly int baseSeed;
 
@@ -53,6 +62,14 @@ namespace EasterGame
         private float clearTimer;
         private HudStatus status;
         private bool disposed;
+
+        // What the guard watches
+        private float simSeconds;
+        private int lastSimTick;
+        private bool haveSimTick;
+        private float verifyTimer;
+        private bool abilityWasReady = true;
+        private ulong tuningPrint;
 
         /// <summary>Save the best score to PlayerPrefs when a run ends. Tests switch this off (see the constructor).</summary>
         public bool PersistBest = true;
@@ -88,7 +105,9 @@ namespace EasterGame
             this.hud = hud;
             baseSeed = seed;
             rng = new GameRng(seed);
+            stats = new RunStats(seed);
             director = new WaveDirector(sim, seed);
+            director.WindupStarted = OnChargerWindup;
             PersistBest = persistBest;
             if (persistBest)
             {
@@ -100,10 +119,20 @@ namespace EasterGame
             {
                 hud.StartRequested += OnStartRequested;
                 hud.ResumeRequested += OnResumeRequested;
+                hud.MenuRequested += OnMenuRequested;
+                hud.HowToPlayRequested += OnHowToPlayRequested;
+                hud.BackRequested += OnBackRequested;
+                hud.PauseRequested += OnPauseRequested;
                 hud.UpgradePicked += OnUpgradePicked;
+                audio = hud.Audio;
             }
 
-            // The title card sits on top of a live arena with the player's egg in the middle.
+            if (audio != null)
+            {
+                audio.Bind(sim);
+            }
+
+            // The main menu sits on top of a live arena with the player's egg in the middle.
             ResetWorld();
             SetState(GameState.Title);
         }
@@ -121,6 +150,7 @@ namespace EasterGame
             get { return stats.Wave; }
         }
 
+        /// <summary>The score of the current run (reading it checks the mask).</summary>
         public int Score
         {
             get { return stats.Score; }
@@ -130,6 +160,24 @@ namespace EasterGame
         public int Best
         {
             get { return stats.Best; }
+        }
+
+        /// <summary>True if the anti-cheat marked the current run. Such a run saves no best score.</summary>
+        public bool Tampered
+        {
+            get { return guard.Tampered || stats.ScoreTampered; }
+        }
+
+        /// <summary>The check that fired first, or None.</summary>
+        public TamperReason TamperedBy
+        {
+            get { return guard.Tampered ? guard.Reason : (stats.ScoreTampered ? TamperReason.ScoreMask : TamperReason.None); }
+        }
+
+        /// <summary>The watcher of the run. Tests give it a fake clock.</summary>
+        public RunGuard Guard
+        {
+            get { return guard; }
         }
 
         public int EnemiesAlive
@@ -228,6 +276,8 @@ namespace EasterGame
                     break;
             }
 
+            Watch(dt);
+            UpdateAbilityCue();
             PushStatus();
             if (hud != null)
             {
@@ -252,11 +302,53 @@ namespace EasterGame
 
             director.Reseed(rng.NextInt());
             stats.Reset();
+            guard.BeginRun();
+            tuningPrint = TuningPrint.Of(sim.Config);
+            simSeconds = 0f;
+            haveSimTick = false;
+            verifyTimer = 0f;
+            abilityWasReady = true;
             playerCrushed = false;
             offerCount = 0;
             ResetWorld();
             BeginWave(1);
             SetState(GameState.Playing);
+        }
+
+        /// <summary>
+        /// Leave the current run (it counts for the best score, if it is clean) and go back to the main menu.
+        /// The arena is cleared and the player's egg waits in the middle behind the menu.
+        /// </summary>
+        public void GoToMenu()
+        {
+            if (state == GameState.Playing || state == GameState.PickingUpgrade || state == GameState.Paused || state == GameState.Dying)
+            {
+                CommitBestIfClean();
+            }
+
+            director.Reseed(rng.NextInt());
+            playerCrushed = false;
+            offerCount = 0;
+            ResetWorld();
+            SetState(GameState.Title);
+        }
+
+        /// <summary>Open the how to play card. Only works from the main menu.</summary>
+        public void OpenHowToPlay()
+        {
+            if (state == GameState.Title)
+            {
+                SetState(GameState.HowToPlay);
+            }
+        }
+
+        /// <summary>Close the how to play card and return to the main menu.</summary>
+        public void CloseHowToPlay()
+        {
+            if (state == GameState.HowToPlay)
+            {
+                SetState(GameState.Title);
+            }
         }
 
         /// <summary>
@@ -282,7 +374,13 @@ namespace EasterGame
             }
 
             stats.UpgradeStacks[(int)def.Id]++;
+            stats.Picks++;
             offerCount = 0;
+            if (audio != null)
+            {
+                audio.PlayPick();
+            }
+
             if (UpgradeChosen != null)
             {
                 UpgradeChosen(def);
@@ -302,10 +400,19 @@ namespace EasterGame
 
             disposed = true;
             sim.Crushed -= OnCrushed;
+            if (audio != null)
+            {
+                audio.Unbind();
+            }
+
             if (hud != null)
             {
                 hud.StartRequested -= OnStartRequested;
                 hud.ResumeRequested -= OnResumeRequested;
+                hud.MenuRequested -= OnMenuRequested;
+                hud.HowToPlayRequested -= OnHowToPlayRequested;
+                hud.BackRequested -= OnBackRequested;
+                hud.PauseRequested -= OnPauseRequested;
                 hud.UpgradePicked -= OnUpgradePicked;
             }
         }
@@ -355,6 +462,11 @@ namespace EasterGame
                 hud.ShowBanner("WAVE " + wave);
             }
 
+            if (audio != null)
+            {
+                audio.PlayWaveStart();
+            }
+
             if (WaveStarted != null)
             {
                 WaveStarted(wave);
@@ -367,6 +479,11 @@ namespace EasterGame
             if (hud != null)
             {
                 hud.ShowBanner("WAVE CLEARED");
+            }
+
+            if (audio != null)
+            {
+                audio.PlayWaveClear();
             }
 
             if (WaveCleared != null)
@@ -393,17 +510,38 @@ namespace EasterGame
 
         private void EnterGameOver()
         {
-            bool newBest = stats.CommitBest(PersistBest);
+            // Read the score first: that is what checks its mask.
+            int score = stats.Score;
+            Verify();
+            bool tampered = Tampered;
+            bool newBest = !tampered && stats.CommitBest(PersistBest);
             if (hud != null)
             {
-                hud.ShowGameOver(stats.Score, stats.Best, newBest, stats.Wave);
+                hud.ShowGameOver(score, stats.Best, newBest, stats.Wave, tampered);
+            }
+
+            if (audio != null)
+            {
+                audio.PlayGameOver();
             }
 
             SetState(GameState.GameOver);
             if (RunEnded != null)
             {
-                RunEnded(stats.Score, stats.Wave);
+                RunEnded(score, stats.Wave);
             }
+        }
+
+        /// <summary>Count the run for the best score, but only if the anti-cheat found nothing wrong with it.</summary>
+        private bool CommitBestIfClean()
+        {
+            Verify();
+            if (Tampered)
+            {
+                return false;
+            }
+
+            return stats.CommitBest(PersistBest);
         }
 
         private void SetState(GameState next)
@@ -447,6 +585,79 @@ namespace EasterGame
             }
         }
 
+        // ---- Watching the run ----
+
+        /// <summary>
+        /// Every frame the sim runs: measure how much game time passed against the real clock, and now and then
+        /// check the numbers of the run against each other and store the masked ones under new keys.
+        /// </summary>
+        private void Watch(float dt)
+        {
+            if (!SimRunning)
+            {
+                haveSimTick = false;
+                guard.SkipFrame();
+                return;
+            }
+
+            int tick = sim.Tick;
+            float simDelta = 0f;
+            if (haveSimTick && tick >= lastSimTick)
+            {
+                simDelta = (tick - lastSimTick) * ArenaConfig.FixedDt;
+            }
+
+            lastSimTick = tick;
+            haveSimTick = true;
+            simSeconds += simDelta;
+            guard.ObserveFrame(simDelta);
+
+            verifyTimer += dt;
+            if (verifyTimer >= GameTuning.VerifyInterval)
+            {
+                verifyTimer = 0f;
+                stats.Rekey();
+                Verify();
+            }
+        }
+
+        /// <summary>Check the numbers of the run now. Returns true if the run is still clean.</summary>
+        private bool Verify()
+        {
+            if (stats.Wave < 1)
+            {
+                return !Tampered;
+            }
+
+            stats.EnemiesSpawned = director.SpawnedTotal;
+
+            RunSnapshot snapshot = new RunSnapshot();
+            snapshot.Wave = stats.Wave;
+            snapshot.Picks = stats.Picks;
+            snapshot.Stacks = stats.UpgradeStacks;
+            snapshot.Score = stats.Score;
+            snapshot.Crushes = stats.Crushes;
+            snapshot.Spawned = stats.EnemiesSpawned;
+            snapshot.SimSeconds = simSeconds;
+
+            // After reading the score: reading is what notices an edited mask.
+            snapshot.ScoreTampered = stats.ScoreTampered;
+
+            // The sim's own seal over shells and timers, and the tuning as it was when the run started.
+            snapshot.StateEdited = !sim.StateIntact;
+            snapshot.TuningChanged = TuningPrint.Of(sim.Config) != tuningPrint;
+
+            Egg player = sim.Player;
+            if (player != null)
+            {
+                snapshot.HasPlayer = true;
+                snapshot.PlayerStats = player.Stats;
+                snapshot.PlayerShell = player.Shell;
+            }
+
+            return guard.Verify(snapshot);
+        }
+
         // ---- Sim events ----
 
         private void OnCrushed(CrushEvent crush)
@@ -468,12 +679,33 @@ namespace EasterGame
             }
 
             // Only crushes the player is responsible for count: its own hits, a launched enemy it sent flying,
-            // a wall slam shortly after its hit, or a shockwave it caused.
+            // a wall slam shortly after its hit, a shockwave it caused, or the carrot hammer.
             if (state == GameState.Playing && crush.Credit != null && crush.Credit.Team == Team.Player)
             {
-                stats.AddScore(EnemyKinds.For(victim.Kind).Score);
+                stats.AddScore(EnemyKinds.ScoreFor(victim.Kind));
                 stats.Crushes++;
             }
+        }
+
+        private void OnChargerWindup(Egg charger)
+        {
+            if (audio != null && state == GameState.Playing)
+            {
+                audio.PlayChargeWarn();
+            }
+        }
+
+        /// <summary>A soft cue when the Carrot Smash has recharged. Not at the start of a run, and not for a script.</summary>
+        private void UpdateAbilityCue()
+        {
+            Egg player = sim.Player;
+            bool ready = player != null && player.HasAbility && player.AbilityCooldownLeft <= 0f && !player.IsUsingAbility;
+            if (ready && !abilityWasReady && state == GameState.Playing && audio != null)
+            {
+                audio.PlayAbilityReady();
+            }
+
+            abilityWasReady = ready || player == null;
         }
 
         // ---- HUD events ----
@@ -486,8 +718,8 @@ namespace EasterGame
                     StartRun();
                     break;
                 case GameState.Paused:
-                    // Restarting from the pause menu ends this run: keep its score if it is a new best.
-                    stats.CommitBest(PersistBest);
+                    // Restarting from the pause menu ends this run: keep its score if it is a clean new best.
+                    CommitBestIfClean();
                     StartRun();
                     break;
                 case GameState.GameOver:
@@ -503,6 +735,29 @@ namespace EasterGame
         private void OnResumeRequested()
         {
             SetPaused(false);
+        }
+
+        private void OnMenuRequested()
+        {
+            if (state == GameState.Paused || (state == GameState.GameOver && stateTime >= GameTuning.GameOverInputDelay))
+            {
+                GoToMenu();
+            }
+        }
+
+        private void OnHowToPlayRequested()
+        {
+            OpenHowToPlay();
+        }
+
+        private void OnBackRequested()
+        {
+            CloseHowToPlay();
+        }
+
+        private void OnPauseRequested()
+        {
+            SetPaused(true);
         }
 
         private void OnUpgradePicked(int index)
@@ -528,7 +783,17 @@ namespace EasterGame
                 case GameState.Title:
                     if (ConfirmPressed(keyboard))
                     {
+                        KeyClick();
                         StartRun();
+                    }
+
+                    break;
+
+                case GameState.HowToPlay:
+                    if (ConfirmPressed(keyboard) || keyboard.escapeKey.wasPressedThisFrame || keyboard.backspaceKey.wasPressedThisFrame)
+                    {
+                        KeyClick();
+                        CloseHowToPlay();
                     }
 
                     break;
@@ -536,14 +801,16 @@ namespace EasterGame
                 case GameState.Playing:
                     if (keyboard.escapeKey.wasPressedThisFrame || keyboard.pKey.wasPressedThisFrame)
                     {
+                        KeyClick();
                         SetPaused(true);
                     }
 
                     break;
 
                 case GameState.Paused:
-                    if (keyboard.escapeKey.wasPressedThisFrame || keyboard.pKey.wasPressedThisFrame || keyboard.enterKey.wasPressedThisFrame)
+                    if (keyboard.escapeKey.wasPressedThisFrame || keyboard.pKey.wasPressedThisFrame || ConfirmPressed(keyboard))
                     {
+                        KeyClick();
                         SetPaused(false);
                     }
 
@@ -569,12 +836,31 @@ namespace EasterGame
                     break;
 
                 case GameState.GameOver:
-                    if (stateTime >= GameTuning.GameOverInputDelay && ConfirmPressed(keyboard))
+                    if (stateTime >= GameTuning.GameOverInputDelay)
                     {
-                        StartRun();
+                        if (ConfirmPressed(keyboard))
+                        {
+                            KeyClick();
+                            StartRun();
+                        }
+                        else if (keyboard.escapeKey.wasPressedThisFrame)
+                        {
+                            KeyClick();
+                            GoToMenu();
+                        }
                     }
 
                     break;
+            }
+        }
+
+        /// <summary>A key press is a user gesture too: it allows sound and plays the click.</summary>
+        private void KeyClick()
+        {
+            if (audio != null)
+            {
+                audio.Unlock();
+                audio.PlayClick();
             }
         }
 
@@ -600,11 +886,17 @@ namespace EasterGame
                 status.Shell = player.Shell;
                 status.MaxShell = player.Stats.MaxShell;
                 status.DashReady01 = player.CanDash ? 1f - player.DashCooldown01 : 1f;
+                status.HasAbility = player.HasAbility;
+                status.AbilityReady01 = player.HasAbility ? 1f - player.AbilityCooldown01 : 1f;
+                status.AbilityCooldownLeft = player.AbilityCooldownLeft;
             }
             else
             {
                 status.Shell = 0f;
                 status.DashReady01 = 0f;
+                status.HasAbility = false;
+                status.AbilityReady01 = 0f;
+                status.AbilityCooldownLeft = 0f;
             }
 
             status.Wave = stats.Wave;

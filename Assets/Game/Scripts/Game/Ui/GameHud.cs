@@ -1,7 +1,7 @@
 using System;
 using UnityEngine;
-using UnityEngine.Events;
 using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.UI;
 using UnityEngine.UI;
 
@@ -16,6 +16,15 @@ namespace EasterGame
         /// <summary>0 right after a dash, 1 when the next dash is ready.</summary>
         public float DashReady01;
 
+        /// <summary>True if the player's egg has the Carrot Smash.</summary>
+        public bool HasAbility;
+
+        /// <summary>0 right after a Carrot Smash, 1 when the next one is ready.</summary>
+        public float AbilityReady01;
+
+        /// <summary>Seconds until the Carrot Smash is ready again.</summary>
+        public float AbilityCooldownLeft;
+
         public int Wave;
         public int Score;
         public int Best;
@@ -27,19 +36,34 @@ namespace EasterGame
     /// <summary>What the game loop needs from the HUD. Implemented by GameHud (uGUI) and by fakes in tests.</summary>
     public interface IGameHud
     {
-        /// <summary>The player clicked, tapped or pressed the start or restart button.</summary>
+        /// <summary>The player pressed PLAY, PLAY AGAIN or RESTART.</summary>
         event Action StartRequested;
 
-        /// <summary>The player pressed Resume on the pause screen.</summary>
+        /// <summary>The player pressed RESUME on the pause menu.</summary>
         event Action ResumeRequested;
+
+        /// <summary>The player pressed MENU (pause menu, game over).</summary>
+        event Action MenuRequested;
+
+        /// <summary>The player pressed HOW TO PLAY on the main menu.</summary>
+        event Action HowToPlayRequested;
+
+        /// <summary>The player pressed BACK on the how to play card.</summary>
+        event Action BackRequested;
+
+        /// <summary>The player pressed the PAUSE button on a touch screen.</summary>
+        event Action PauseRequested;
 
         /// <summary>The player clicked or tapped upgrade card number index (0 to 2).</summary>
         event Action<int> UpgradePicked;
 
+        /// <summary>The sound of the game (it listens to the sim and plays the cues), or null if the HUD has none.</summary>
+        AudioDirector Audio { get; }
+
         /// <summary>Animate. Called every frame with real (unscaled) time.</summary>
         void Tick(float unscaledDeltaTime);
 
-        /// <summary>Show the screen that belongs to a game state (title, pause, upgrade cards, game over, or none).</summary>
+        /// <summary>Show the screen that belongs to a game state (menu, how to play, pause, upgrade cards, game over, or none).</summary>
         void SetScreen(GameState state);
 
         void SetStatus(in HudStatus status);
@@ -50,15 +74,17 @@ namespace EasterGame
         /// <summary>Fill the three upgrade cards. stacks holds how often each upgrade was taken, indexed by UpgradeId.</summary>
         void ShowOffers(UpgradeDef[] offers, int count, int[] stacks, int wave);
 
-        void ShowGameOver(int score, int best, bool newBest, int wave);
+        /// <summary>Fill the game over card. tampered is true when the run was flagged: its score is not saved.</summary>
+        void ShowGameOver(int score, int best, bool newBest, int wave, bool tampered);
     }
 
     /// <summary>
-    /// The whole HUD, built from code with uGUI and legacy Text: shell bar, dash bar, wave, score, banner, title,
-    /// pause, three upgrade cards and the game over card. It owns one overlay canvas (1280x720 reference, match 0.5)
-    /// and creates an EventSystem with the Input System UI module when the scene has none.
-    /// While the game is running no HUD element is a raycast target, so a click on the arena is never swallowed.
-    /// Everything moves on real time, so menus animate while the game is paused or slowed down.
+    /// The whole HUD, built from code with uGUI and legacy Text: the shell bar, wave, score and banner of a run, the
+    /// Carrot Smash button (with dash and pause buttons on touch screens), the upgrade cards, and through MenuScreens
+    /// the main menu, the how to play card, the pause menu and the game over card. It owns one overlay canvas
+    /// (1280x720 reference, match 0.5), creates the audio, and creates an EventSystem with the Input System UI module
+    /// when the scene has none. While the game runs, only the play buttons catch pointer presses, and they tell the
+    /// player brain so through HudInput. Everything moves on real time, so menus animate while the game is paused.
     /// </summary>
     public sealed class GameHud : IGameHud
     {
@@ -69,12 +95,19 @@ namespace EasterGame
 
         public event Action StartRequested;
         public event Action ResumeRequested;
+        public event Action MenuRequested;
+        public event Action HowToPlayRequested;
+        public event Action BackRequested;
+        public event Action PauseRequested;
         public event Action<int> UpgradePicked;
 
+        private readonly AudioDirector audio;
         private RectTransform root;
+        private MenuScreens menus;
+        private PlayControls controls;
 
         // Always on while playing
-        private Panel hudPanel;
+        private UiPanel hudPanel;
         private RectTransform leftCluster;
         private RectTransform centerCluster;
         private RectTransform rightCluster;
@@ -92,21 +125,11 @@ namespace EasterGame
         private Text bannerText;
         private float bannerClock = -1f;
 
-        // Screens
-        private Panel titlePanel;
-        private Text titlePrompt;
-        private float titleClock;
-        private Panel pausePanel;
-        private RectTransform pauseCard;
-        private Panel pickPanel;
+        // Upgrade cards
+        private UiPanel pickPanel;
         private RectTransform cardArea;
         private Text pickSubtitle;
         private readonly Card[] cards = new Card[CardCount];
-        private Panel overPanel;
-        private RectTransform overCard;
-        private Text overScore;
-        private Text overBest;
-        private Text overWave;
 
         // Last values written, so a label that did not change costs nothing
         private int lastShell = -1;
@@ -123,7 +146,10 @@ namespace EasterGame
         private int lastScreenWidth;
         private int lastScreenHeight;
 
-        /// <summary>Build the HUD under parent, plus an EventSystem if the scene has none.</summary>
+        /// <summary>Width of a card's icon band in canvas units, worked out in ApplyLayout.</summary>
+        private float tagRoom = 1000f;
+
+        /// <summary>Build the HUD under parent, plus the audio and an EventSystem if the scene has none.</summary>
         public static GameHud Create(Transform parent)
         {
             return Create(parent, true);
@@ -143,6 +169,8 @@ namespace EasterGame
 
         private GameHud(Transform parent)
         {
+            audio = AudioDirector.Create(parent);
+
             GameObject go = new GameObject("HUD", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
             go.transform.SetParent(parent, false);
             root = (RectTransform)go.transform;
@@ -160,11 +188,10 @@ namespace EasterGame
             UiKit.PreWarm(EstimateScale());
 
             BuildHud();
+            BuildPlayControls();
             BuildBanner();
-            BuildTitle();
-            BuildPause();
+            BuildMenus();
             BuildPick();
-            BuildGameOver();
 
             lastScreenWidth = Screen.width;
             lastScreenHeight = Screen.height;
@@ -172,13 +199,34 @@ namespace EasterGame
 
             SetScreen(GameState.Title);
             hudPanel.Snap();
-            titlePanel.Snap();
-            pausePanel.Snap();
+            controls.Snap();
+            menus.Snap();
             pickPanel.Snap();
-            overPanel.Snap();
+
+            // The player brain asks this before it lets a press steer or dash the egg.
+            HudInput.IsOverControl = IsOverControl;
         }
 
         // ---- IGameHud ----
+
+        public AudioDirector Audio
+        {
+            get { return audio; }
+        }
+
+        /// <summary>
+        /// True while the DASH and PAUSE buttons for touch screens are shown. A phone starts with it on. On a
+        /// desktop it turns on by itself the first time the screen is touched.
+        /// </summary>
+        public bool TouchMode
+        {
+            get { return controls.TouchMode; }
+            set
+            {
+                controls.SetTouchMode(value);
+                menus.SetTouchMode(value);
+            }
+        }
 
         public void Tick(float unscaledDeltaTime)
         {
@@ -191,30 +239,41 @@ namespace EasterGame
                 ApplyLayout();
             }
 
+            DetectTouch();
+            audio.Tick(dt);
+
             hudPanel.Tick(dt);
-            titlePanel.Tick(dt);
-            pausePanel.Tick(dt);
+            controls.Tick(dt);
+            menus.Tick(dt);
             pickPanel.Tick(dt);
-            overPanel.Tick(dt);
+
+            // The wave label and the enemy count sit where the pick screen's title is: hidden while that screen is up.
+            bool centerOn = !pickPanel.Visible;
+            if (centerCluster.gameObject.activeSelf != centerOn)
+            {
+                centerCluster.gameObject.SetActive(centerOn);
+            }
 
             shellBar.Tick(dt);
             dashBar.Tick(dt);
             TickScore(dt);
             TickBanner(dt);
-            TickTitlePrompt(dt);
             TickCards(dt);
         }
 
         public void SetScreen(GameState state)
         {
-            hudPanel.Show(state != GameState.Title);
-            titlePanel.Show(state == GameState.Title);
-            pausePanel.Show(state == GameState.Paused);
+            bool inRun = state != GameState.Title && state != GameState.HowToPlay;
+            hudPanel.Show(inRun);
+            controls.Show(state == GameState.Playing);
+            menus.Show(state);
             pickPanel.Show(state == GameState.PickingUpgrade);
-            overPanel.Show(state == GameState.GameOver);
+
+            // Paused or picking: the music gets quieter.
+            audio.SetDucked(state == GameState.Paused || state == GameState.PickingUpgrade);
 
             // Full screen cards take over: a banner that is still popping out would show through the dimmed background.
-            if (state == GameState.Title || state == GameState.GameOver || state == GameState.PickingUpgrade)
+            if (!inRun || state == GameState.GameOver || state == GameState.PickingUpgrade)
             {
                 bannerClock = -1f;
                 bannerRect.gameObject.SetActive(false);
@@ -247,6 +306,9 @@ namespace EasterGame
                 UiKit.SetText(dashText, isReady ? "DASH READY" : "DASH");
             }
 
+            controls.SetAbility(status.HasAbility, status.AbilityReady01, status.AbilityCooldownLeft);
+            controls.SetDash(status.DashReady01);
+
             if (status.Wave != lastWave)
             {
                 lastWave = status.Wave;
@@ -265,6 +327,8 @@ namespace EasterGame
                 lastBest = best;
                 UiKit.SetText(bestText, "BEST " + best);
             }
+
+            menus.SetBest(status.Best);
 
             if (status.Score < scoreTarget)
             {
@@ -291,7 +355,7 @@ namespace EasterGame
 
         public void ShowOffers(UpgradeDef[] offers, int count, int[] stacks, int wave)
         {
-            bool showKeys = !Application.isMobilePlatform && UnityEngine.InputSystem.Keyboard.current != null;
+            bool showKeys = !Application.isMobilePlatform && !controls.TouchMode && Keyboard.current != null;
             for (int i = 0; i < CardCount; i++)
             {
                 Card card = cards[i];
@@ -305,6 +369,7 @@ namespace EasterGame
                 UpgradeDef def = offers[i];
                 int taken = stacks[(int)def.Id];
                 UiKit.SetText(card.Tag, def.Tag);
+                FitTag(card.Tag);
                 UiKit.SetText(card.Title, def.Title);
                 UiKit.SetText(card.Desc, def.Description);
                 UiKit.SetText(card.Level, taken == 0 ? "NEW" : "LEVEL " + (taken + 1));
@@ -319,43 +384,99 @@ namespace EasterGame
             UiKit.SetText(pickSubtitle, "Wave " + wave + " cleared");
         }
 
-        public void ShowGameOver(int score, int best, bool newBest, int wave)
+        public void ShowGameOver(int score, int best, bool newBest, int wave, bool tampered)
         {
-            UiKit.SetText(overScore, score.ToString());
-            UiKit.SetText(overBest, newBest ? "NEW BEST!" : "Best " + best);
-            overBest.color = newBest ? Palette.UiAccent : Palette.UiText;
-            UiKit.SetText(overWave, "You reached wave " + wave);
+            menus.ShowGameOver(score, best, newBest, wave, tampered);
         }
 
         // ---- Handlers ----
 
+        /// <summary>The first thing every button does: allow sound, play the click, forget the selection.</summary>
+        private void Pressed(bool click)
+        {
+            audio.Unlock();
+            if (click)
+            {
+                audio.PlayClick();
+            }
+
+            Deselect();
+        }
+
         private void OnStartClicked()
         {
-            Deselect();
-            Action handler = StartRequested;
-            if (handler != null)
-            {
-                handler();
-            }
+            Pressed(true);
+            Raise(StartRequested);
         }
 
         private void OnResumeClicked()
         {
+            Pressed(true);
+            Raise(ResumeRequested);
+        }
+
+        private void OnMenuClicked()
+        {
+            Pressed(true);
+            Raise(MenuRequested);
+        }
+
+        private void OnHowToClicked()
+        {
+            Pressed(true);
+            Raise(HowToPlayRequested);
+        }
+
+        private void OnBackClicked()
+        {
+            Pressed(true);
+            Raise(BackRequested);
+        }
+
+        private void OnPausePressed()
+        {
+            Pressed(true);
+            Raise(PauseRequested);
+        }
+
+        private void OnSoundClicked()
+        {
+            GameSettings.SoundOn = !GameSettings.SoundOn;
+            audio.Unlock();
+            audio.ApplySettings();
+            menus.SetSwitches(GameSettings.SoundOn, GameSettings.MusicOn);
+
+            // Turning sound on plays the click as a sample. Turning it off stays quiet.
+            audio.PlayClick();
             Deselect();
-            Action handler = ResumeRequested;
-            if (handler != null)
-            {
-                handler();
-            }
+        }
+
+        private void OnMusicClicked()
+        {
+            GameSettings.MusicOn = !GameSettings.MusicOn;
+            audio.Unlock();
+            audio.ApplySettings();
+            menus.SetSwitches(GameSettings.SoundOn, GameSettings.MusicOn);
+            audio.PlayClick();
+            Deselect();
         }
 
         private void OnCardClicked(int index)
         {
-            Deselect();
+            // The flow plays the pick sound once the choice is accepted.
+            Pressed(false);
             Action<int> handler = UpgradePicked;
             if (handler != null)
             {
                 handler(index);
+            }
+        }
+
+        private static void Raise(Action handler)
+        {
+            if (handler != null)
+            {
+                handler();
             }
         }
 
@@ -366,6 +487,30 @@ namespace EasterGame
             if (eventSystem != null)
             {
                 eventSystem.SetSelectedGameObject(null);
+            }
+        }
+
+        private bool IsOverControl(Vector2 screenPosition)
+        {
+            return controls.IsOver(screenPosition);
+        }
+
+        /// <summary>
+        /// Phones and tablets start in touch mode. A touch screen that is used for real switches a desktop browser
+        /// into touch mode too, so a touch laptop gets the DASH and PAUSE buttons the first time it is touched.
+        /// </summary>
+        private void DetectTouch()
+        {
+            if (controls.TouchMode)
+            {
+                return;
+            }
+
+            Touchscreen screen = Touchscreen.current;
+            if (screen != null && screen.primaryTouch.press.wasPressedThisFrame)
+            {
+                controls.SetTouchMode(true);
+                menus.SetTouchMode(true);
             }
         }
 
@@ -420,17 +565,6 @@ namespace EasterGame
             bannerRect.localScale = new Vector3(scale, scale, 1f);
         }
 
-        private void TickTitlePrompt(float dt)
-        {
-            if (!titlePanel.Visible)
-            {
-                return;
-            }
-
-            titleClock += dt;
-            titlePrompt.color = Palette.WithAlpha(Palette.UiText, UiEase.Pulse(titleClock, 1.6f, 0.5f, 1f));
-        }
-
         private void TickCards(float dt)
         {
             if (!pickPanel.Visible)
@@ -465,6 +599,7 @@ namespace EasterGame
         {
             float scale = EstimateScale();
             float canvasWidth = Screen.width / scale;
+            float canvasHeight = Screen.height / scale;
             bool compact = canvasWidth < 1000f;
             bool stacked = Screen.width < Screen.height * 1.15f;
 
@@ -477,8 +612,6 @@ namespace EasterGame
             centerCluster.anchoredPosition = compact ? new Vector2(0f, -132f) : new Vector2(0f, -24f);
 
             bannerRect.sizeDelta = new Vector2(Mathf.Min(1000f, canvasWidth - 24f), 140f);
-            pauseCard.sizeDelta = new Vector2(Mathf.Min(560f, canvasWidth * 0.92f), 460f);
-            overCard.sizeDelta = new Vector2(Mathf.Min(640f, canvasWidth * 0.94f), 560f);
 
             // WAVE CLEARED is about 780 px wide at the huge size, so on a narrow canvas it would wrap to two lines.
             bannerText.fontSize = compact ? UiKit.SizeXL : UiKit.SizeHuge;
@@ -493,9 +626,37 @@ namespace EasterGame
                 UiKit.SetAnchors(cardArea, 0.05f, 0.14f, 0.95f, 0.70f);
             }
 
+            // The icon band's width follows from the anchors above and in LayoutCard.
+            float cardWidth = stacked ? canvasWidth * 0.92f : canvasWidth * 0.90f / CardCount - 24f;
+            tagRoom = cardWidth * (stacked ? 0.27f : 0.88f);
+
             for (int i = 0; i < CardCount; i++)
             {
                 LayoutCard(cards[i], i, stacked);
+                FitTag(cards[i].Tag);
+            }
+
+            menus.Layout(canvasWidth, canvasHeight, stacked, (float)Screen.width / Mathf.Max(1, Screen.height));
+            controls.Layout(compact);
+        }
+
+        /// <summary>
+        /// Keep a card's icon label on one line inside its band: full size where it fits, smaller where the band is
+        /// narrow (the stacked cards of a phone held upright).
+        /// </summary>
+        private void FitTag(Text tag)
+        {
+            tag.fontSize = UiKit.SizeXL;
+            if (tag.font == null || string.IsNullOrEmpty(tag.text))
+            {
+                return;
+            }
+
+            float room = tagRoom * 0.85f;
+            float width = tag.preferredWidth;
+            if (width > room && width > 0f)
+            {
+                tag.fontSize = Mathf.Max(1, Mathf.FloorToInt(UiKit.SizeXL * room / width));
             }
         }
 
@@ -541,81 +702,69 @@ namespace EasterGame
         {
             RectTransform hudRect = UiKit.Rect("Hud", root);
             UiKit.Stretch(hudRect);
-            hudPanel = new Panel(hudRect, false);
+            hudPanel = new UiPanel(hudRect, false);
 
             // Top left: shell and dash bars.
             leftCluster = UiKit.Rect("Left", hudRect);
             UiKit.SetFixed(leftCluster, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(28f, -28f), new Vector2(400f, 92f));
             shellBar = CreateBar(leftCluster, "ShellBar", Vector2.zero, new Vector2(400f, 44f), true);
-            shellText = UiKit.AddText(Fill(shellBar.Back, "Label"), "", UiKit.SizeMedium, Palette.UiText, TextAnchor.MiddleCenter, true);
+            shellText = UiKit.AddText(UiKit.Fill(shellBar.Back, "Label"), string.Empty, UiKit.SizeMedium, Palette.UiText, TextAnchor.MiddleCenter, true);
             dashBar = CreateBar(leftCluster, "DashBar", new Vector2(0f, -58f), new Vector2(400f, 30f), false);
-            dashText = UiKit.AddText(Fill(dashBar.Back, "Label"), "DASH", UiKit.SizeSmall, Palette.UiText, TextAnchor.MiddleCenter, true);
+            dashText = UiKit.AddText(UiKit.Fill(dashBar.Back, "Label"), "DASH", UiKit.SizeSmall, Palette.UiText, TextAnchor.MiddleCenter, true);
 
             // Top center: wave and enemies left.
             centerCluster = UiKit.Rect("Center", hudRect);
             UiKit.SetFixed(centerCluster, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -24f), new Vector2(340f, 92f));
-            waveText = AddLabel(centerCluster, "Wave", 0f, 0.42f, 1f, 1f, "WAVE 1", UiKit.SizeLarge, Palette.UiAccent, TextAnchor.MiddleCenter, true);
-            enemiesText = AddLabel(centerCluster, "Enemies", 0f, 0f, 1f, 0.44f, "", UiKit.SizeSmall, Palette.UiText, TextAnchor.MiddleCenter, true);
+            waveText = UiKit.AddLabel(centerCluster, "Wave", 0f, 0.42f, 1f, 1f, "WAVE 1", UiKit.SizeLarge, Palette.UiAccent, TextAnchor.MiddleCenter, true);
+            enemiesText = UiKit.AddLabel(centerCluster, "Enemies", 0f, 0f, 1f, 0.44f, string.Empty, UiKit.SizeSmall, Palette.UiText, TextAnchor.MiddleCenter, true);
 
             // Top right: score and best.
             rightCluster = UiKit.Rect("Right", hudRect);
             UiKit.SetFixed(rightCluster, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-28f, -24f), new Vector2(300f, 124f));
-            AddLabel(rightCluster, "ScoreLabel", 0f, 0.8f, 1f, 1f, "SCORE", UiKit.SizeSmall, Palette.WithAlpha(Palette.UiText, 0.8f), TextAnchor.MiddleRight, true);
-            scoreText = AddLabel(rightCluster, "Score", 0f, 0.28f, 1f, 0.82f, "0", UiKit.SizeXL, Palette.UiText, TextAnchor.MiddleRight, true);
-            bestText = AddLabel(rightCluster, "Best", 0f, 0f, 1f, 0.3f, "", UiKit.SizeSmall, Palette.WithAlpha(Palette.UiText, 0.8f), TextAnchor.MiddleRight, true);
+            UiKit.AddLabel(rightCluster, "ScoreLabel", 0f, 0.8f, 1f, 1f, "SCORE", UiKit.SizeSmall, Palette.WithAlpha(Palette.UiText, 0.8f), TextAnchor.MiddleRight, true);
+            scoreText = UiKit.AddLabel(rightCluster, "Score", 0f, 0.28f, 1f, 0.82f, "0", UiKit.SizeXL, Palette.UiText, TextAnchor.MiddleRight, true);
+            bestText = UiKit.AddLabel(rightCluster, "Best", 0f, 0f, 1f, 0.3f, string.Empty, UiKit.SizeSmall, Palette.WithAlpha(Palette.UiText, 0.8f), TextAnchor.MiddleRight, true);
+        }
+
+        private void BuildPlayControls()
+        {
+            controls = new PlayControls(root);
+            controls.SetTouchMode(Application.isMobilePlatform);
+            controls.PausePressed += OnPausePressed;
         }
 
         private void BuildBanner()
         {
             bannerRect = UiKit.Rect("Banner", root);
             UiKit.SetFixed(bannerRect, new Vector2(0.5f, 0.62f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1000f, 140f));
-            bannerText = UiKit.AddText(bannerRect, "", UiKit.SizeHuge, Palette.UiAccent, TextAnchor.MiddleCenter, true);
+            bannerText = UiKit.AddText(bannerRect, string.Empty, UiKit.SizeHuge, Palette.UiAccent, TextAnchor.MiddleCenter, true);
             bannerRect.gameObject.SetActive(false);
         }
 
-        private void BuildTitle()
+        private void BuildMenus()
         {
-            RectTransform rt = UiKit.Rect("TitleScreen", root);
-            UiKit.Stretch(rt);
-            titlePanel = new Panel(rt, true);
-
-            // The soft scrim is also the "tap anywhere" button.
-            Image scrim = UiKit.AddImage(rt, Palette.Neutral, null);
-            Color scrimColor = Palette.WithAlpha(Palette.UiTextDark, 0.35f);
-            Button button = UiKit.AddButton(rt, scrim, scrimColor, scrimColor, scrimColor);
-            button.onClick.AddListener(OnStartClicked);
-
-            AddLabel(rt, "Name", 0.03f, 0.53f, 0.97f, 0.67f, GameTuning.GameTitle, UiKit.SizeHuge, Palette.UiAccent, TextAnchor.MiddleCenter, true);
-            AddLabel(rt, "Tagline", 0.05f, 0.45f, 0.95f, 0.53f, GameTuning.Tagline, UiKit.SizeLarge, Palette.UiText, TextAnchor.MiddleCenter, true);
-            titlePrompt = AddLabel(rt, "Prompt", 0.03f, 0.21f, 0.97f, 0.29f, "TAP OR PRESS SPACE TO PLAY", UiKit.SizeLarge, Palette.UiText, TextAnchor.MiddleCenter, true);
-            AddLabel(rt, "Hint", 0.03f, 0.08f, 0.97f, 0.15f, "Steer: mouse, touch or WASD.  Dash: click, Space, quick tap or a second finger.", UiKit.SizeSmall, Palette.WithAlpha(Palette.UiText, 0.85f), TextAnchor.MiddleCenter, true);
-        }
-
-        private void BuildPause()
-        {
-            RectTransform rt = UiKit.Rect("PauseScreen", root);
-            UiKit.Stretch(rt);
-            pausePanel = new Panel(rt, true);
-            UiKit.AddImage(rt, Palette.WithAlpha(Palette.UiTextDark, 0.6f), null);
-
-            pauseCard = UiKit.Rect("Card", rt);
-            UiKit.SetFixed(pauseCard, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(560f, 460f));
-            UiKit.AddImage(pauseCard, Palette.UiPanel, UiKit.Rounded);
-            AddLabel(pauseCard, "Title", 0f, 0.72f, 1f, 0.95f, "PAUSED", UiKit.SizeXL, Palette.UiAccent, TextAnchor.MiddleCenter, true);
-            AddTextButton(pauseCard, "Resume", 0.12f, 0.45f, 0.88f, 0.65f, "RESUME", true, OnResumeClicked);
-            AddTextButton(pauseCard, "Restart", 0.12f, 0.2f, 0.88f, 0.4f, "RESTART", false, OnStartClicked);
-            AddLabel(pauseCard, "Hint", 0f, 0.03f, 1f, 0.14f, "Esc or P to resume", UiKit.SizeSmall, Palette.WithAlpha(Palette.UiText, 0.85f), TextAnchor.MiddleCenter, false);
+            menus = new MenuScreens(root);
+            menus.StartClicked += OnStartClicked;
+            menus.ResumeClicked += OnResumeClicked;
+            menus.MenuClicked += OnMenuClicked;
+            menus.HowToClicked += OnHowToClicked;
+            menus.BackClicked += OnBackClicked;
+            menus.SoundClicked += OnSoundClicked;
+            menus.MusicClicked += OnMusicClicked;
+            menus.SetSwitches(GameSettings.SoundOn, GameSettings.MusicOn);
+            menus.SetTouchMode(controls.TouchMode);
         }
 
         private void BuildPick()
         {
             RectTransform rt = UiKit.Rect("PickScreen", root);
             UiKit.Stretch(rt);
-            pickPanel = new Panel(rt, true);
-            UiKit.AddImage(rt, Palette.WithAlpha(Palette.UiTextDark, 0.7f), null);
+            pickPanel = new UiPanel(rt, true);
+            Image scrim = UiKit.AddImage(rt, Palette.WithAlpha(Palette.UiTextDark, 0.7f), null);
+            scrim.raycastTarget = true;
 
-            AddLabel(rt, "Title", 0.03f, 0.80f, 0.97f, 0.93f, "PICK AN UPGRADE", UiKit.SizeXL, Palette.UiAccent, TextAnchor.MiddleCenter, true);
-            pickSubtitle = AddLabel(rt, "Subtitle", 0.03f, 0.73f, 0.97f, 0.80f, "", UiKit.SizeMedium, Palette.UiText, TextAnchor.MiddleCenter, true);
+            UiKit.AddLabel(rt, "Title", 0.03f, 0.80f, 0.97f, 0.93f, "PICK AN UPGRADE", UiKit.SizeXL, Palette.UiAccent, TextAnchor.MiddleCenter, true);
+            pickSubtitle = UiKit.AddLabel(rt, "Subtitle", 0.03f, 0.73f, 0.97f, 0.80f, string.Empty, UiKit.SizeMedium, Palette.UiText, TextAnchor.MiddleCenter, true);
 
             cardArea = UiKit.Rect("Cards", rt);
             UiKit.SetAnchors(cardArea, 0.05f, 0.14f, 0.95f, 0.70f);
@@ -638,46 +787,25 @@ namespace EasterGame
 
             card.BandRect = UiKit.Rect("Band", rt);
             card.Band = UiKit.AddImage(card.BandRect, Palette.UiAccent, UiKit.Rounded);
-            card.Tag = UiKit.AddText(Fill(card.BandRect, "Tag"), "", UiKit.SizeXL, Palette.UiTextDark, TextAnchor.MiddleCenter, false);
+            card.Tag = UiKit.AddText(UiKit.Fill(card.BandRect, "Tag"), string.Empty, UiKit.SizeXL, Palette.UiTextDark, TextAnchor.MiddleCenter, false);
+
+            // One line always: FitTag shrinks the label to the band instead of letting it wrap.
+            card.Tag.horizontalOverflow = HorizontalWrapMode.Overflow;
 
             card.TitleRect = UiKit.Rect("Title", rt);
-            card.Title = UiKit.AddText(card.TitleRect, "", UiKit.SizeLarge, Palette.UiTextDark, TextAnchor.MiddleCenter, false);
+            card.Title = UiKit.AddText(card.TitleRect, string.Empty, UiKit.SizeLarge, Palette.UiTextDark, TextAnchor.MiddleCenter, false);
             card.DescRect = UiKit.Rect("Description", rt);
-            card.Desc = UiKit.AddText(card.DescRect, "", UiKit.SizeSmall, Palette.UiTextDark, TextAnchor.UpperCenter, false);
+            card.Desc = UiKit.AddText(card.DescRect, string.Empty, UiKit.SizeSmall, Palette.UiTextDark, TextAnchor.UpperCenter, false);
             card.LevelRect = UiKit.Rect("Level", rt);
-            card.Level = UiKit.AddText(card.LevelRect, "", UiKit.SizeSmall, Palette.WithAlpha(Palette.UiTextDark, 0.7f), TextAnchor.MiddleCenter, false);
+            card.Level = UiKit.AddText(card.LevelRect, string.Empty, UiKit.SizeSmall, Palette.WithAlpha(Palette.UiTextDark, 0.7f), TextAnchor.MiddleCenter, false);
 
             // A small badge shows the number key that picks this card (only when a keyboard exists).
             card.Badge = UiKit.Rect("Key", rt);
             UiKit.AddImage(card.Badge, Palette.UiTextDark, UiKit.Rounded);
-            UiKit.AddText(Fill(card.Badge, "Number"), (index + 1).ToString(), UiKit.SizeMedium, Palette.UiText, TextAnchor.MiddleCenter, false);
+            UiKit.AddText(UiKit.Fill(card.Badge, "Number"), (index + 1).ToString(), UiKit.SizeMedium, Palette.UiText, TextAnchor.MiddleCenter, false);
 
             card.PopClock = CardPopTime;
             return card;
-        }
-
-        private void BuildGameOver()
-        {
-            RectTransform rt = UiKit.Rect("GameOverScreen", root);
-            UiKit.Stretch(rt);
-            overPanel = new Panel(rt, true);
-
-            // The scrim is also a "click anywhere to play again" button.
-            Image scrim = UiKit.AddImage(rt, Palette.Neutral, null);
-            Color scrimColor = Palette.WithAlpha(Palette.UiTextDark, 0.7f);
-            Button button = UiKit.AddButton(rt, scrim, scrimColor, scrimColor, scrimColor);
-            button.onClick.AddListener(OnStartClicked);
-
-            overCard = UiKit.Rect("Card", rt);
-            UiKit.SetFixed(overCard, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(640f, 560f));
-            UiKit.AddImage(overCard, Palette.UiPanel, UiKit.Rounded);
-            AddLabel(overCard, "Title", 0f, 0.76f, 1f, 0.97f, "CRUSHED!", UiKit.SizeHuge, Palette.UiAccent, TextAnchor.MiddleCenter, true);
-            AddLabel(overCard, "ScoreLabel", 0f, 0.67f, 1f, 0.75f, "SCORE", UiKit.SizeSmall, Palette.WithAlpha(Palette.UiText, 0.8f), TextAnchor.MiddleCenter, false);
-            overScore = AddLabel(overCard, "Score", 0f, 0.51f, 1f, 0.68f, "0", UiKit.SizeXL, Palette.UiText, TextAnchor.MiddleCenter, true);
-            overBest = AddLabel(overCard, "Best", 0f, 0.41f, 1f, 0.51f, "", UiKit.SizeLarge, Palette.UiText, TextAnchor.MiddleCenter, false);
-            overWave = AddLabel(overCard, "Wave", 0f, 0.32f, 1f, 0.41f, "", UiKit.SizeMedium, Palette.UiText, TextAnchor.MiddleCenter, false);
-            AddTextButton(overCard, "PlayAgain", 0.15f, 0.12f, 0.85f, 0.29f, "PLAY AGAIN", true, OnStartClicked);
-            AddLabel(overCard, "Hint", 0f, 0.01f, 1f, 0.1f, "Click, tap, Space or Enter", UiKit.SizeSmall, Palette.WithAlpha(Palette.UiText, 0.85f), TextAnchor.MiddleCenter, false);
         }
 
         private static Bar CreateBar(RectTransform parent, string name, Vector2 position, Vector2 size, bool withTrail)
@@ -704,35 +832,6 @@ namespace EasterGame
             return new Bar(back, trail, fill, fillImage);
         }
 
-        private static RectTransform Fill(RectTransform parent, string name)
-        {
-            RectTransform rt = UiKit.Rect(name, parent);
-            UiKit.Stretch(rt);
-            return rt;
-        }
-
-        private static Text AddLabel(RectTransform parent, string name, float xMin, float yMin, float xMax, float yMax,
-            string content, int size, Color color, TextAnchor alignment, bool shadow)
-        {
-            RectTransform rt = UiKit.Rect(name, parent);
-            UiKit.SetAnchors(rt, xMin, yMin, xMax, yMax);
-            return UiKit.AddText(rt, content, size, color, alignment, shadow);
-        }
-
-        private static void AddTextButton(RectTransform parent, string name, float xMin, float yMin, float xMax, float yMax,
-            string content, bool primary, UnityAction onClick)
-        {
-            RectTransform rt = UiKit.Rect(name, parent);
-            UiKit.SetAnchors(rt, xMin, yMin, xMax, yMax);
-            Image image = UiKit.AddImage(rt, Palette.Neutral, UiKit.Rounded);
-
-            Color normal = primary ? Palette.UiAccent : Palette.UiCard;
-            Color highlight = primary ? Palette.UiCardHover : Palette.UiAccent;
-            Button button = UiKit.AddButton(rt, image, normal, highlight, Palette.Mix(highlight, Palette.UiTextDark, 0.2f));
-            UiKit.AddText(Fill(rt, "Label"), content, UiKit.SizeLarge, Palette.UiTextDark, TextAnchor.MiddleCenter, false);
-            button.onClick.AddListener(onClick);
-        }
-
         private static void EnsureEventSystem(Transform parent)
         {
             // Clicks and taps need exactly one EventSystem. The scene starts with none.
@@ -754,72 +853,6 @@ namespace EasterGame
         }
 
         // ---- Parts ----
-
-        /// <summary>A full screen or card sized group that fades in and out and is switched off when invisible.</summary>
-        private sealed class Panel
-        {
-            public readonly RectTransform Rect;
-            private readonly CanvasGroup group;
-            private readonly bool canInteract;
-            private float target;
-            private bool interactive;
-
-            public Panel(RectTransform rect, bool canInteract)
-            {
-                Rect = rect;
-                this.canInteract = canInteract;
-                group = rect.gameObject.AddComponent<CanvasGroup>();
-                group.alpha = 0f;
-                group.interactable = false;
-                group.blocksRaycasts = false;
-            }
-
-            public bool Visible
-            {
-                get { return Rect.gameObject.activeSelf; }
-            }
-
-            public void Show(bool on)
-            {
-                target = on ? 1f : 0f;
-                Apply();
-            }
-
-            public void Snap()
-            {
-                group.alpha = target;
-                Apply();
-            }
-
-            public void Tick(float dt)
-            {
-                if (group.alpha == target)
-                {
-                    return;
-                }
-
-                group.alpha = Mathf.MoveTowards(group.alpha, target, dt / Mathf.Max(0.01f, GameTuning.ScreenFade));
-                Apply();
-            }
-
-            private void Apply()
-            {
-                bool visible = group.alpha > 0.001f || target > 0f;
-                if (Rect.gameObject.activeSelf != visible)
-                {
-                    Rect.gameObject.SetActive(visible);
-                }
-
-                // Only a panel that is on and allowed to take input blocks clicks, so nothing fading out can.
-                bool wantInput = canInteract && target > 0.5f;
-                if (wantInput != interactive)
-                {
-                    interactive = wantInput;
-                    group.interactable = wantInput;
-                    group.blocksRaycasts = wantInput;
-                }
-            }
-        }
 
         /// <summary>A bar made of a back, an optional pale damage trail, and a colored fill. Fills move by anchors.</summary>
         private sealed class Bar

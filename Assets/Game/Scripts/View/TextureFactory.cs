@@ -345,8 +345,12 @@ namespace EasterGame
 
         // ---- Shell patterns ----
 
-        /// <summary>A 256x128 painted shell: the base color with a pattern in the accent color. U wraps around the egg.</summary>
-        public static Texture2D Pattern(PatternKind kind, Color baseColor, Color accent)
+        /// <summary>
+        /// A 256x128 painted shell: the base color with a pattern in the accent color. U wraps around the egg,
+        /// V runs from the bottom of the egg to its tip. Also makes the blurred twin the egg wears while it
+        /// spins fast (the pattern smeared sideways into streaks); that one is null for a plain egg.
+        /// </summary>
+        public static Texture2D Pattern(PatternKind kind, Color baseColor, Color accent, out Texture2D blurred)
         {
             const int w = 256;
             const int h = 128;
@@ -364,7 +368,45 @@ namespace EasterGame
                 }
             }
 
+            blurred = null;
+            if (kind != PatternKind.None)
+            {
+                Painter q = new Painter(w, h, baseColor, true);
+                BlurRows(p.Px, q.Px, w, h, ViewTuning.PatternBlurRadius);
+                blurred = q.ToTexture("PatternBlur" + kind, true, TextureWrapMode.Repeat, FilterMode.Bilinear);
+            }
+
             return p.ToTexture("Pattern" + kind, true, TextureWrapMode.Repeat, FilterMode.Bilinear);
+        }
+
+        /// <summary>A box blur along each row, wrapping round, done with a running sum so it costs the same at any radius.</summary>
+        private static void BlurRows(Color32[] src, Color32[] dst, int w, int h, int radius)
+        {
+            int span = radius * 2 + 1;
+            for (int y = 0; y < h; y++)
+            {
+                int row = y * w;
+                int r = 0;
+                int g = 0;
+                int b = 0;
+                for (int k = -radius; k <= radius; k++)
+                {
+                    Color32 c = src[row + (((k % w) + w) % w)];
+                    r += c.r;
+                    g += c.g;
+                    b += c.b;
+                }
+
+                for (int x = 0; x < w; x++)
+                {
+                    dst[row + x] = new Color32((byte)(r / span), (byte)(g / span), (byte)(b / span), 255);
+                    Color32 leaving = src[row + ((((x - radius) % w) + w) % w)];
+                    Color32 entering = src[row + (((x + radius + 1) % w + w) % w)];
+                    r += entering.r - leaving.r;
+                    g += entering.g - leaving.g;
+                    b += entering.b - leaving.b;
+                }
+            }
         }
 
         private static float PatternMask(PatternKind kind, float u, float v)
@@ -373,10 +415,11 @@ namespace EasterGame
             {
                 case PatternKind.Zigzag:
                 {
+                    // Two bands: one below the face and one above it.
                     float tri = Mathf.Abs(Frac(u * 6f) - 0.5f) * 2f;
-                    float d1 = Mathf.Abs(v - (0.38f + tri * 0.09f));
-                    float d2 = Mathf.Abs(v - (0.68f + tri * 0.09f));
-                    return Mathf.Clamp01((0.04f - Mathf.Min(d1, d2)) / 0.012f);
+                    float d1 = Mathf.Abs(v - (0.20f + tri * 0.08f));
+                    float d2 = Mathf.Abs(v - (0.79f + tri * 0.08f));
+                    return Mathf.Clamp01((0.045f - Mathf.Min(d1, d2)) / 0.012f);
                 }
 
                 case PatternKind.Dots:
@@ -398,9 +441,9 @@ namespace EasterGame
 
         private static float DotMask(float u, float v, float cols, float rows, float radius)
         {
-            // Dot rows fill the shell between the peg and the top, so no dot is cut off by the poles.
-            const float bottom = 0.18f;
-            const float span = 0.70f;
+            // Dot rows fill the shell between the two ends, so no dot is cut off by the poles.
+            const float bottom = 0.10f;
+            const float span = 0.82f;
             float gv = (v - bottom) / span * rows;
             if (gv < 0f || gv >= rows)
             {
@@ -409,9 +452,17 @@ namespace EasterGame
 
             int row = Mathf.FloorToInt(gv);
             float fv = gv - row - 0.5f;
-            float fu = Frac(u * cols + (row & 1) * 0.5f) - 0.5f;
-            float dx = fu * (Mathf.PI * 2f / cols);
-            float dy = fv * (span * MeshFactory.EggHeight / rows);
+
+            // A row near the narrow top has a shorter way round, so it gets fewer dots, and every dot stays
+            // round on the shell: distances are measured on the surface, not in texture units.
+            float rowY = (bottom + (row + 0.5f) / rows * span) * MeshFactory.EggHeight;
+            float girth = MeshFactory.EggRadiusAt(rowY);
+            float slope = (MeshFactory.EggRadiusAt(rowY + 0.05f) - MeshFactory.EggRadiusAt(rowY - 0.05f)) / 0.1f;
+            float stretch = Mathf.Sqrt(1f + slope * slope);
+            float count = Mathf.Max(3f, Mathf.Round(cols * girth));
+            float fu = Frac(u * count + (row & 1) * 0.5f) - 0.5f;
+            float dx = fu * (Mathf.PI * 2f / count) * girth;
+            float dy = fv * (span * MeshFactory.EggHeight / rows) * stretch;
             float dist = Mathf.Sqrt(dx * dx + dy * dy);
             return Mathf.Clamp01((radius - dist) / 0.04f);
         }
@@ -554,45 +605,145 @@ namespace EasterGame
             return p.ToTexture("Lane", true, TextureWrapMode.Clamp, FilterMode.Bilinear);
         }
 
-        /// <summary>
-        /// Three white speed streaks with soft tails, for the band around a spinning egg. Wraps around in U.
-        /// The bright head of each streak is on its right, so it trails behind a band that turns left to right.
-        /// </summary>
-        public static Texture2D Streaks()
+        // ---- Spin and ability effects ----
+
+        /// <summary>The pastel rainbow at 0..1: pink, yellow, mint, blue, lilac.</summary>
+        private static Color Rainbow(float t)
         {
-            const int w = 256;
-            const int h = 64;
-            Painter p = new Painter(w, h, Palette.WithAlpha(Palette.ImpactWhite, 0f), true);
-            float[] heads = { 0.05f, 0.40f, 0.73f };
-            float[] centers = { 0.50f, 0.28f, 0.70f };
-            const float length = 0.30f;
+            Color[] pal = Palette.RibbonColors;
+            float x = Mathf.Clamp01(t) * (pal.Length - 1);
+            int i = Mathf.Min(pal.Length - 2, (int)x);
+            return Palette.Mix(pal[i], pal[i + 1], ViewEase.Smooth(0f, 1f, x - i));
+        }
+
+        /// <summary>
+        /// A ribbon: U runs along it (a bright head at 1 and a long soft tail toward 0), V across it. The rainbow
+        /// one runs pink, yellow, mint, blue, lilac across its width with a white core; the other is plain white.
+        /// </summary>
+        public static Texture2D Ribbon(bool rainbow)
+        {
+            const int w = 128;
+            const int h = 32;
+            Painter p = new Painter(w, h, Palette.WithAlpha(Palette.RibbonWhite, 0f), false);
             for (int y = 0; y < h; y++)
             {
+                float v = (y + 0.5f) / h;
+                float edge = ViewEase.Smooth(0f, 0.22f, v) * (1f - ViewEase.Smooth(0.78f, 1f, v));
+                float d = (v - 0.5f) / 0.13f;
+                float core = Mathf.Exp(-d * d);
+                Color tint = rainbow ? Palette.Mix(Rainbow(v), Palette.RibbonWhite, core * 0.3f) : Palette.RibbonWhite;
                 for (int x = 0; x < w; x++)
                 {
                     float u = (x + 0.5f) / w;
-                    float v = (y + 0.5f) / h;
-                    float best = 0f;
-                    for (int k = 0; k < heads.Length; k++)
+                    float along = ViewEase.Smooth(0f, 0.5f, u) * (1f - ViewEase.Smooth(0.95f, 1f, u));
+                    float a = edge * along;
+                    if (!rainbow)
                     {
-                        float d = Frac(heads[k] - u);
-                        if (d >= length)
-                        {
-                            continue;
-                        }
-
-                        float along = d / length;
-                        float half = Mathf.Lerp(0.17f, 0.03f, along);
-                        float cover = Mathf.Clamp01((half - Mathf.Abs(v - centers[k])) / 0.05f);
-                        float fade = Mathf.Pow(1f - along, 0.6f) * ViewEase.Smooth(0f, 0.03f, d);
-                        best = Mathf.Max(best, cover * fade);
+                        a = Mathf.Min(1f, a * (0.85f + 0.5f * core));
                     }
 
-                    p.Px[y * w + x] = Palette.WithAlpha(Palette.ImpactWhite, best * 0.9f);
+                    p.Px[y * w + x] = Palette.WithAlpha(tint, a);
                 }
             }
 
-            return p.ToTexture("Streaks", true, TextureWrapMode.Repeat, FilterMode.Bilinear);
+            return p.ToTexture(rainbow ? "RibbonRainbow" : "RibbonWhite", true, TextureWrapMode.Clamp, FilterMode.Bilinear);
+        }
+
+        /// <summary>
+        /// The fast spin's ground ring: concentric pastel bands (UV x runs from the inner edge to the outer one,
+        /// UV y once round) with a few bright arcs that have soft tails, so the ring looks like it turns.
+        /// </summary>
+        public static Texture2D RingRainbow()
+        {
+            const int w = 64;
+            const int h = 128;
+            Painter p = new Painter(w, h, Palette.WithAlpha(Palette.RibbonWhite, 0f), true);
+            float[] heads = { 0.08f, 0.41f, 0.74f };
+            for (int y = 0; y < h; y++)
+            {
+                float v = (y + 0.5f) / h;
+                float arc = 0f;
+                for (int k = 0; k < heads.Length; k++)
+                {
+                    arc = Mathf.Max(arc, Mathf.Exp(-Frac(heads[k] - v) * 5f));
+                }
+
+                float body = 0.4f + 0.6f * arc;
+                for (int x = 0; x < w; x++)
+                {
+                    float u = (x + 0.5f) / w;
+                    float radial = ViewEase.Smooth(0f, 0.2f, u) * (1f - ViewEase.Smooth(0.8f, 1f, u));
+                    float d = (u - 0.5f) / 0.12f;
+                    float core = Mathf.Exp(-d * d);
+                    Color c = Palette.Mix(Rainbow(1f - u), Palette.RibbonWhite, core * 0.5f * arc);
+                    p.Px[y * w + x] = Palette.WithAlpha(c, radial * body);
+                }
+            }
+
+            Texture2D tex = p.ToTexture("RingRainbow", true, TextureWrapMode.Clamp, FilterMode.Bilinear);
+            tex.wrapModeV = TextureWrapMode.Repeat;
+            return tex;
+        }
+
+        /// <summary>The slow spin's ground ring: one thin white line with a faint glow and two brighter arcs. Same UV as the rainbow ring.</summary>
+        public static Texture2D RingGlow()
+        {
+            const int w = 64;
+            const int h = 128;
+            Painter p = new Painter(w, h, Palette.WithAlpha(Palette.RibbonWhite, 0f), true);
+            float[] heads = { 0.15f, 0.65f };
+            for (int y = 0; y < h; y++)
+            {
+                float v = (y + 0.5f) / h;
+                float arc = 0f;
+                for (int k = 0; k < heads.Length; k++)
+                {
+                    arc = Mathf.Max(arc, Mathf.Exp(-Frac(heads[k] - v) * 4f));
+                }
+
+                float body = 0.55f + 0.45f * arc;
+                for (int x = 0; x < w; x++)
+                {
+                    float u = (x + 0.5f) / w;
+                    float line = (u - 0.5f) / 0.09f;
+                    float halo = (u - 0.5f) / 0.3f;
+                    float a = Mathf.Min(1f, Mathf.Exp(-line * line) + Mathf.Exp(-halo * halo) * 0.25f) * body;
+                    p.Px[y * w + x] = Palette.WithAlpha(Palette.RibbonWhite, a);
+                }
+            }
+
+            Texture2D tex = p.ToTexture("RingGlow", true, TextureWrapMode.Clamp, FilterMode.Bilinear);
+            tex.wrapModeV = TextureWrapMode.Repeat;
+            return tex;
+        }
+
+        /// <summary>
+        /// The hammer's arc trail: U runs along the arc (hot yellow with a white core at the head, orange and
+        /// fading toward the tail at 0), V across the band.
+        /// </summary>
+        public static Texture2D AbilityTrail()
+        {
+            const int w = 64;
+            const int h = 16;
+            Painter p = new Painter(w, h, Palette.WithAlpha(Palette.AbilityTrail, 0f), false);
+            for (int y = 0; y < h; y++)
+            {
+                float v = (y + 0.5f) / h;
+                float edge = ViewEase.Smooth(0f, 0.3f, v) * (1f - ViewEase.Smooth(0.7f, 1f, v));
+                float d = (v - 0.5f) / 0.25f;
+                float core = Mathf.Exp(-d * d);
+                for (int x = 0; x < w; x++)
+                {
+                    float u = (x + 0.5f) / w;
+                    float along = Mathf.Pow(u, 1.6f);
+                    float heat = ViewEase.Smooth(0.3f, 1f, u) * (0.5f + 0.5f * core);
+                    Color c = Palette.Mix(Palette.AbilityTrail, Palette.AbilityTrailHot, heat);
+                    c = Palette.Mix(c, Palette.ImpactWhite, ViewEase.Smooth(0.88f, 1f, u) * core * 0.6f);
+                    p.Px[y * w + x] = Palette.WithAlpha(c, edge * along * (0.55f + 0.45f * core));
+                }
+            }
+
+            return p.ToTexture("AbilityTrail", true, TextureWrapMode.Clamp, FilterMode.Bilinear);
         }
 
         /// <summary>A 2x1 palette for shards: left texel is the shell color, right texel the cream inside.</summary>

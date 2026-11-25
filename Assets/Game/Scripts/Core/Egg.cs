@@ -47,6 +47,15 @@ namespace EasterGame
         public float StunLeft;
         /// <summary>Seconds left as a launched projectile that can hurt its own team.</summary>
         public float LaunchedTimeLeft;
+        /// <summary>Seconds until the active ability can be used again.</summary>
+        public float AbilityCooldownLeft;
+        /// <summary>Seconds left of the current ability swing. Zero when not swinging.</summary>
+        public float AbilityTimeLeft;
+        /// <summary>
+        /// Where the hammer points right now, as an angle in radians on the arena plane
+        /// (Mathf.Atan2(direction.y, direction.x) of a sim direction). Only meaningful while IsUsingAbility.
+        /// </summary>
+        public float AbilityAngle;
         /// <summary>False once crushed or despawned. Dead eggs are no longer in IArenaSim.Eggs.</summary>
         public bool Alive;
         /// <summary>The last egg that damaged or launched this one, while the kill credit window lasts. May be null.</summary>
@@ -91,6 +100,24 @@ namespace EasterGame
         public bool IsStunned
         {
             get { return StunLeft > 0f; }
+        }
+
+        /// <summary>True if this egg has the active ability at all.</summary>
+        public bool HasAbility
+        {
+            get { return Stats.AbilityCooldown > 0f; }
+        }
+
+        /// <summary>True while the hammer is swinging.</summary>
+        public bool IsUsingAbility
+        {
+            get { return AbilityTimeLeft > 0f; }
+        }
+
+        /// <summary>0 when the ability is ready, 1 right after using it.</summary>
+        public float AbilityCooldown01
+        {
+            get { return Stats.AbilityCooldown > 0f ? Mathf.Clamp01(AbilityCooldownLeft / Stats.AbilityCooldown) : 0f; }
         }
 
         public float Speed

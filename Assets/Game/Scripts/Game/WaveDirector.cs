@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 
 namespace EasterGame
@@ -26,6 +27,12 @@ namespace EasterGame
         /// <summary>The wave being spawned, counting from 1. Zero before the first wave.</summary>
         public int Wave { get; private set; }
 
+        /// <summary>How many enemies this director has spawned since the last Reseed (the whole run).</summary>
+        public int SpawnedTotal { get; private set; }
+
+        /// <summary>Handed to every charger this director spawns: called when its wind-up starts.</summary>
+        public Action<Egg> WindupStarted;
+
         /// <summary>How many enemies the current wave has in total.</summary>
         public int Planned
         {
@@ -49,6 +56,7 @@ namespace EasterGame
         {
             rng = new GameRng(seed);
             Wave = 0;
+            SpawnedTotal = 0;
             queueCount = 0;
             queueNext = 0;
             spawnTimer = 0f;
@@ -224,12 +232,19 @@ namespace EasterGame
                 }
 
                 IEggBrain brain = kind.CreateBrain(Wave, rng.NextInt());
+                ChargerBrain charger = brain as ChargerBrain;
+                if (charger != null)
+                {
+                    charger.WindupStarted = WindupStarted;
+                }
+
                 Egg egg = sim.Spawn(kind.Kind, Team.Enemy, stats, position, -outward * GameTuning.SpawnInwardSpeed, brain, rng.Sign());
                 if (egg != null)
                 {
                     egg.Tint = kind.PickColor(ref rng);
                 }
 
+                SpawnedTotal++;
                 return true;
             }
 

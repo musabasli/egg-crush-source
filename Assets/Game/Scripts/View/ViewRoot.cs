@@ -17,6 +17,8 @@ namespace EasterGame
         private CameraRig rig;
         private ArenaView arena;
         private CrushFx fx;
+        private SparkField sparks;
+        private AbilityFx ability;
         private EasterGame.PlayerBrain brain;
         private Transform eggParent;
         private readonly List<EggView> active = new List<EggView>(32);
@@ -66,6 +68,8 @@ namespace EasterGame
             rig = new CameraRig(transform, radius);
             arena = new ArenaView(transform, assets, radius);
             fx = new CrushFx(transform, assets, arena, rig);
+            sparks = new SparkField(transform, assets);
+            ability = new AbilityFx(transform, assets, arena, fx, sim);
             eggParent = ViewAssets.NewChild(transform, "Eggs");
 
             GameObject brainObject = new GameObject("PlayerBrain");
@@ -75,7 +79,7 @@ namespace EasterGame
 
             for (int i = 0; i < ViewTuning.EggPoolWarm; i++)
             {
-                pool.Push(new EggView(eggParent, assets, arena, fx, sim));
+                pool.Push(new EggView(eggParent, assets, arena, fx, sparks, sim));
             }
 
             BuildWarmup();
@@ -89,6 +93,8 @@ namespace EasterGame
             sim.Dashed += OnDashed;
             sim.Shockwave += OnShockwave;
             sim.Healed += OnHealed;
+            sim.AbilityStarted += OnAbilityStarted;
+            sim.AbilityEnded += OnAbilityEnded;
 
             for (int i = 0; i < sim.Eggs.Count; i++)
             {
@@ -111,6 +117,8 @@ namespace EasterGame
                 sim.Dashed -= OnDashed;
                 sim.Shockwave -= OnShockwave;
                 sim.Healed -= OnHealed;
+                sim.AbilityStarted -= OnAbilityStarted;
+                sim.AbilityEnded -= OnAbilityEnded;
                 sim = null;
             }
 
@@ -146,6 +154,8 @@ namespace EasterGame
             if (sim.Tick < lastTick)
             {
                 fx.Clear();
+                sparks.Clear();
+                ability.Clear();
             }
 
             lastTick = sim.Tick;
@@ -160,6 +170,8 @@ namespace EasterGame
             }
 
             fx.Tick(dt);
+            sparks.Tick(dt, cameraRotation);
+            ability.Tick(alpha, dt, udt);
 
             if (warmRoot != null)
             {
@@ -168,6 +180,7 @@ namespace EasterGame
                 {
                     Destroy(warmRoot);
                     warmRoot = null;
+                    ability.EndWarm();
                 }
             }
         }
@@ -209,7 +222,7 @@ namespace EasterGame
                 return;
             }
 
-            EggView view = pool.Count > 0 ? pool.Pop() : new EggView(eggParent, assets, arena, fx, sim);
+            EggView view = pool.Count > 0 ? pool.Pop() : new EggView(eggParent, assets, arena, fx, sparks, sim);
             view.Bind(egg);
             active.Add(view);
         }
@@ -243,6 +256,23 @@ namespace EasterGame
             float strength = Mathf.Clamp01(e.Intensity01);
             EggView a = Find(e.A);
             EggView b = Find(e.B);
+
+            if (e.ByAbility)
+            {
+                // The carrot landed: the victim is flattened, a big star bursts at the point, and the whole
+                // screen feels it. The swinging egg itself takes nothing, so it does not squash.
+                if (b != null)
+                {
+                    b.OnHit(e.Normal, 1f, e.DamageToB > 0f);
+                }
+
+                fx.AbilityHit(e.Point);
+                rig.Shake(ViewTuning.AbilityHitShake);
+                rig.Kick(e.Normal, ViewTuning.AbilityHitKick);
+                sim.FreezeFor(ViewTuning.AbilityHitStop);
+                return;
+            }
+
             if (a != null)
             {
                 a.OnHit(e.Normal, strength, e.DamageToA > 0f);
@@ -354,6 +384,34 @@ namespace EasterGame
             fx.Sparkle(egg.Position, egg.Stats.Radius);
         }
 
+        private void OnAbilityStarted(AbilityEvent e)
+        {
+            Egg egg = e.Egg;
+            if (egg == null)
+            {
+                return;
+            }
+
+            // The hammer pops out, the egg pops with it, and a ring races out over the floor.
+            ability.Begin(e);
+            EggView view = Find(egg);
+            if (view != null)
+            {
+                view.Pulse(ViewTuning.AbilityPulse);
+            }
+
+            fx.Ring(e.Position, e.Radius * ViewTuning.AbilityStartRing);
+            if (egg.Team == Team.Player)
+            {
+                rig.Shake(ViewTuning.AbilityStartShake);
+            }
+        }
+
+        private void OnAbilityEnded(Egg egg)
+        {
+            ability.End(egg);
+        }
+
         private EggView Find(Egg egg)
         {
             if (egg == null)
@@ -410,6 +468,19 @@ namespace EasterGame
                 AddWarm(assets.RingMesh, assets.RingFade[i]);
             }
 
+            // The spin effect and the hammer's trail: every mesh with its texture and see-through material.
+            AddWarm(assets.SlowRibbonMesh, assets.WarmRibbonWhite);
+            AddWarm(assets.FastRibbonMesh, assets.WarmRibbonRainbow);
+            AddWarm(assets.TrailMesh, assets.WarmRibbonRainbow);
+            AddWarm(assets.SpinRingMesh, assets.WarmRingGlow);
+            AddWarm(assets.SpinRingMesh, assets.WarmRingRainbow);
+            for (int i = 0; i < assets.TwinkleMats.Length; i++)
+            {
+                AddWarm(assets.TwinkleMesh, assets.TwinkleMats[i]);
+            }
+
+            ability.Warm();
+
             EggKind[] kinds = { EggKind.Player, EggKind.Chaser, EggKind.Charger, EggKind.Tank };
             for (int i = 0; i < kinds.Length; i++)
             {
@@ -417,7 +488,7 @@ namespace EasterGame
                 Color accent;
                 EggView.StyleFor(kinds[i], out pattern, out accent);
                 Color tint = Palette.ForKind(kinds[i]);
-                AddWarm(assets.EggMesh, assets.BodyMaterial(tint, pattern, accent));
+                AddWarmBody(assets.Body(tint, pattern, accent));
                 AddWarm(assets.ShardMeshes[i % assets.ShardMeshes.Length], assets.ShardMaterial(tint));
             }
 
@@ -429,10 +500,19 @@ namespace EasterGame
                 Color accent;
                 EggView.StyleFor(enemies[i].Kind, out pattern, out accent);
                 Mesh shardMesh = assets.ShardMeshes[i % assets.ShardMeshes.Length];
-                AddWarm(assets.EggMesh, assets.BodyMaterial(enemies[i].ColorA, pattern, accent));
-                AddWarm(assets.EggMesh, assets.BodyMaterial(enemies[i].ColorB, pattern, accent));
+                AddWarmBody(assets.Body(enemies[i].ColorA, pattern, accent));
+                AddWarmBody(assets.Body(enemies[i].ColorB, pattern, accent));
                 AddWarm(shardMesh, assets.ShardMaterial(enemies[i].ColorA));
                 AddWarm(shardMesh, assets.ShardMaterial(enemies[i].ColorB));
+            }
+        }
+
+        private void AddWarmBody(BodyLook look)
+        {
+            AddWarm(assets.EggMesh, look.Sharp);
+            if (look.Blur != look.Sharp)
+            {
+                AddWarm(assets.EggMesh, look.Blur);
             }
         }
 

@@ -9,14 +9,16 @@ using UnityEngine;
 // and Mathf from UnityEngine. Deterministic: the same spawns and the same brain outputs give the same
 // state, step after step, on the same runtime.
 //
-// The class is split over three files:
+// The class is split over four files:
 //   ArenaSim.cs          state, the public API, Advance and Step, the event queue
-//   ArenaSim.Physics.cs  timers, brains, dash, steering, egg contacts, the rim
-//   ArenaSim.Combat.cs   impact damage, launch, wall slam, crush, shockwave, heal
+//   ArenaSim.Physics.cs  timers, brains, dash, steering, egg contacts, the rim, the safety net
+//   ArenaSim.Combat.cs   impact damage, launch, wall slam, crush, shockwave, heal, armor
+//   ArenaSim.Ability.cs  the Carrot Smash: swing, sweep, hammer hits
 //
-// One fixed step runs, in order: timers, brains (Think), dash and movement, egg contacts (impulse,
-// spin kick, damage), the rim (bounce, wall slam), a second separation pass and rim clamp, crushes
-// (heal, shockwave chains), and finally dead eggs leave the list.
+// One fixed step runs, in order: timers (a swing whose time ran out ends here), brains (Think), dash,
+// swing start and movement, egg contacts (impulse, spin kick, damage), the rim (bounce, wall slam), a
+// second separation pass and rim clamp, the hammer sweep, the safety net, crushes (heal, shockwave chains),
+// and finally dead eggs leave the list (a swing they were in the middle of ends first).
 //
 // Event delivery. Every event goes through one queue, so the order is always the order things happened.
 //   Inside a step (contacts, crushes, or a brain calling Spawn, Heal, Damage, Despawn or Clear): raised
@@ -49,11 +51,20 @@ namespace EasterGame
         private bool dispatching;
         private bool clearRequested;
 
+        // The integrity seal (client side anti-cheat, see StateIntact): a keyed hash of the state the sim owns,
+        // taken whenever the sim has finished changing it and compared the next time it starts. It only reads the
+        // eggs, so it never changes a result. The key comes from a clock once, outside the simulation itself.
+        private readonly ulong sealKey;
+        private ulong seal;
+        private bool stateIntact = true;
+
         /// <summary>Create an empty arena. A null config falls back to the default tuning.</summary>
         public ArenaSim(ArenaConfig config)
         {
             this.config = config != null ? config : new ArenaConfig();
             eggsReadOnly = eggs.AsReadOnly();
+            sealKey = NewSealKey();
+            seal = ComputeSeal();
         }
 
         // ---- Events (see IArenaSim) ----
@@ -67,6 +78,8 @@ namespace EasterGame
         public event Action<DashEvent> Dashed;
         public event Action<ShockwaveEvent> Shockwave;
         public event Action<HealEvent> Healed;
+        public event Action<AbilityEvent> AbilityStarted;
+        public event Action<Egg> AbilityEnded;
 
         // ---- State ----
 
@@ -93,6 +106,16 @@ namespace EasterGame
         public bool IsFrozen
         {
             get { return freezeLeft > 0f; }
+        }
+
+        /// <summary>
+        /// False once a step or an IArenaSim call found that state the sim owns (an egg's shell, its timers, its
+        /// position and the rest of its sim bookkeeping) had changed since the sim last left it, for example by a
+        /// memory editor. It stays false until Clear. Stats, Brain, Control and Tint are not part of it.
+        /// </summary>
+        public bool StateIntact
+        {
+            get { return stateIntact; }
         }
 
         public Egg Player
@@ -185,6 +208,7 @@ namespace EasterGame
                 return;
             }
 
+            CheckSeal();
             inStep = true;
             try
             {
@@ -197,21 +221,27 @@ namespace EasterGame
                 ContainInRim(true);
                 SeparateEggs();
                 ContainInRim(false);
+                SweepHammers(dt);
+                EnforceFiniteState();
                 ResolveCrushes();
                 RemoveDeadEggs();
             }
             finally
             {
                 inStep = false;
-            }
 
-            if (clearRequested)
-            {
-                clearRequested = false;
-                ClearNow();
-            }
+                // The step ends the same way even when an exception leaves it (a brain that throws, say): its events
+                // go out and the seal follows what it changed, so the next step cannot mistake that for an outside
+                // edit. The exception itself carries on.
+                if (clearRequested)
+                {
+                    clearRequested = false;
+                    ClearNow();
+                }
 
-            FlushEvents();
+                FlushEvents();
+                Reseal();
+            }
         }
 
         public void FreezeFor(float seconds)
@@ -231,6 +261,7 @@ namespace EasterGame
         /// </summary>
         public Egg Spawn(EggKind kind, Team team, EggStats stats, Vector2 position, Vector2 velocity, IEggBrain brain, int spinDir = 1)
         {
+            CheckSeal();
             Egg egg = new Egg();
             egg.Id = nextId++;
             egg.Kind = kind;
@@ -238,17 +269,18 @@ namespace EasterGame
             egg.SpinDir = spinDir < 0 ? -1 : 1;
             egg.Stats = stats;
             egg.Brain = brain;
-            egg.Shell = stats.MaxShell;
+            egg.Shell = SafeClamp(stats.MaxShell, 0f, MaxAmount);
             egg.Alive = true;
-            egg.Position = ClampInsideRim(Sanitize(position), RadiusOf(egg));
+            egg.Position = Sanitize(ClampInsideRim(Sanitize(position), RadiusOf(egg)));
             egg.PrevPosition = egg.Position;
-            egg.Velocity = Sanitize(velocity);
+            egg.Velocity = LimitSpeed(velocity);
             egg.Facing = InitialFacing(egg.Position, egg.Velocity);
             egg.SpawnGraceLeft = Mathf.Max(0f, config.SpawnGrace);
 
             eggs.Add(egg);
             Enqueue(EventKind.Spawned, egg);
             FlushEvents();
+            Reseal();
             return egg;
         }
 
@@ -316,13 +348,16 @@ namespace EasterGame
                 return;
             }
 
+            CheckSeal();
             HealInternal(egg, amount);
             FlushEvents();
+            Reseal();
         }
 
         /// <summary>
-        /// Remove shell from outside a collision. This is an explicit request, so SpawnGrace and
-        /// PlayerHurtGrace do not block it. A null source leaves the kill to the victim's last attacker.
+        /// Remove shell from outside a collision. This is an explicit request, so SpawnGrace, PlayerHurtGrace
+        /// and the swing armor do not block it (the armor still blocks the stun). A null source leaves the kill
+        /// to the victim's last attacker.
         /// </summary>
         public void Damage(Egg egg, float amount, Egg source, CrushCause cause)
         {
@@ -331,8 +366,10 @@ namespace EasterGame
                 return;
             }
 
+            CheckSeal();
             Egg credit = source != null ? CreditOwner(source) : null;
-            ApplyDamage(egg, amount, source, credit, cause, 0, false);
+            float dealt = ApplyDamage(egg, amount, source, credit, cause, 0, false);
+            StunFromDamage(egg, dealt);
 
             if (!inStep)
             {
@@ -340,6 +377,8 @@ namespace EasterGame
                 RemoveDeadEggs();
                 FlushEvents();
             }
+
+            Reseal();
         }
 
         public void Despawn(Egg egg)
@@ -349,12 +388,15 @@ namespace EasterGame
                 return;
             }
 
+            CheckSeal();
             egg.Alive = false;
             if (!inStep)
             {
                 RemoveDeadEggs();
                 FlushEvents();
             }
+
+            Reseal();
         }
 
         public void Clear()
@@ -368,6 +410,7 @@ namespace EasterGame
 
             ClearNow();
             FlushEvents();
+            Reseal();
         }
 
         private void ClearNow()
@@ -376,6 +419,12 @@ namespace EasterGame
             {
                 Egg egg = eggs[i];
                 egg.Alive = false;
+                if (egg.AbilityTimeLeft > 0f)
+                {
+                    EndSwing(egg);
+                }
+
+                egg.AbilityBufferLeft = 0f;
                 Enqueue(EventKind.Removed, egg);
             }
 
@@ -385,9 +434,15 @@ namespace EasterGame
             accumulator = 0f;
             alpha = 0f;
             freezeLeft = 0f;
+
+            // A new arena starts trusted again (IArenaSim.StateIntact).
+            stateIntact = true;
         }
 
-        /// <summary>Take crushed and despawned eggs out of the list, keeping spawn order, and raise Removed for each.</summary>
+        /// <summary>
+        /// Take crushed and despawned eggs out of the list, keeping spawn order. For each one, end a swing it
+        /// was in the middle of (AbilityEnded), then raise Removed.
+        /// </summary>
         private void RemoveDeadEggs()
         {
             int write = 0;
@@ -406,6 +461,12 @@ namespace EasterGame
                 }
                 else
                 {
+                    if (egg.AbilityTimeLeft > 0f)
+                    {
+                        EndSwing(egg);
+                    }
+
+                    egg.AbilityBufferLeft = 0f;
                     Enqueue(EventKind.Removed, egg);
                 }
             }
@@ -414,6 +475,149 @@ namespace EasterGame
             {
                 eggs.RemoveRange(write, count - write);
             }
+        }
+
+        // ---- Integrity seal ----
+
+        /// <summary>
+        /// At the start of a step or of an IArenaSim call made from outside the sim: if the eggs differ from what
+        /// the sim left behind, something outside changed them. Nested calls (a brain inside a step, an event
+        /// handler) skip the check, because the sim is still in the middle of its own change then.
+        /// </summary>
+        private void CheckSeal()
+        {
+            if (stateIntact && !inStep && !dispatching && ComputeSeal() != seal)
+            {
+                stateIntact = false;
+            }
+        }
+
+        /// <summary>At the end of a step or of an outside IArenaSim call: remember the state the sim leaves behind.</summary>
+        private void Reseal()
+        {
+            if (!inStep && !dispatching)
+            {
+                seal = ComputeSeal();
+            }
+        }
+
+        /// <summary>
+        /// A keyed hash of every egg's sim state: identity, position, velocity, facing, shell, every timer and buffer,
+        /// the attacker bookkeeping and the hammer swing. Not Stats, Brain, Control or Tint, which others may change.
+        /// It only reads, and it allocates nothing.
+        /// </summary>
+        private ulong ComputeSeal()
+        {
+            unchecked
+            {
+                ulong h = MixBits(sealKey, (uint)eggs.Count);
+                for (int i = 0; i < eggs.Count; i++)
+                {
+                    Egg egg = eggs[i];
+                    h = MixBits(h, (uint)egg.Id);
+                    h = MixBits(h, (uint)egg.Team);
+                    h = MixBits(h, (uint)egg.Kind);
+                    h = MixBits(h, (uint)egg.SpinDir);
+                    h = MixBits(h, egg.Alive ? 1u : 0u);
+                    h = MixVector(h, egg.Position);
+                    h = MixVector(h, egg.PrevPosition);
+                    h = MixVector(h, egg.Velocity);
+                    h = MixVector(h, egg.Facing);
+                    h = MixFloat(h, egg.Shell);
+                    h = MixFloat(h, egg.DashCooldownLeft);
+                    h = MixFloat(h, egg.DashTimeLeft);
+                    h = MixFloat(h, egg.StunLeft);
+                    h = MixFloat(h, egg.LaunchedTimeLeft);
+                    h = MixFloat(h, egg.AbilityCooldownLeft);
+                    h = MixFloat(h, egg.AbilityTimeLeft);
+                    h = MixFloat(h, egg.AbilityAngle);
+                    h = MixBits(h, IdOf(egg.LastAttacker));
+                    h = MixFloat(h, egg.DashBufferLeft);
+                    h = MixVector(h, egg.BufferedDashDir);
+                    h = MixFloat(h, egg.HurtGraceLeft);
+                    h = MixFloat(h, egg.SpawnGraceLeft);
+                    h = MixFloat(h, egg.WallSlamCooldownLeft);
+                    h = MixFloat(h, egg.WallEventCooldownLeft);
+                    h = MixFloat(h, egg.AttackerTimeLeft);
+                    h = MixBits(h, IdOf(egg.AttackerCredit));
+                    h = MixBits(h, IdOf(egg.Launcher));
+                    for (int k = 0; k < Egg.PairSlots; k++)
+                    {
+                        h = MixBits(h, (uint)egg.PairIds[k]);
+                        h = MixBits(h, (uint)egg.PairUntilTick[k]);
+                    }
+
+                    h = MixFloat(h, egg.AbilityBufferLeft);
+                    h = MixFloat(h, egg.SwingStartAngle);
+                    h = MixBits(h, (uint)egg.SwingDirection);
+                    h = MixFloat(h, egg.SwingDuration);
+                    h = MixFloat(h, egg.SwingSweep);
+                    h = MixFloat(h, egg.SwingReach);
+                    h = MixFloat(h, egg.SwingProgress);
+                    h = MixBits(h, (uint)egg.SwingStep);
+                    int[] hitIds = egg.SwingHitIds;
+                    int hits = egg.SwingHitCount;
+                    h = MixBits(h, (uint)hits);
+                    for (int k = 0; hitIds != null && k < hits && k < hitIds.Length; k++)
+                    {
+                        h = MixBits(h, (uint)hitIds[k]);
+                    }
+                }
+
+                return h;
+            }
+        }
+
+        private static uint IdOf(Egg egg)
+        {
+            return egg != null ? unchecked((uint)egg.Id) : 0u;
+        }
+
+        /// <summary>One step of the hash. For a fixed value it is a bijection of h, so changing any one word always changes the result.</summary>
+        private static ulong MixBits(ulong h, uint value)
+        {
+            unchecked
+            {
+                h ^= value;
+                h *= 0x9E3779B97F4A7C15UL;
+                return h ^ (h >> 29);
+            }
+        }
+
+        private static ulong MixFloat(ulong h, float value)
+        {
+            FloatBits bits = default(FloatBits);
+            bits.Value = value;
+            return MixBits(h, bits.Bits);
+        }
+
+        private static ulong MixVector(ulong h, Vector2 value)
+        {
+            return MixFloat(MixFloat(h, value.x), value.y);
+        }
+
+        private static ulong NewSealKey()
+        {
+            unchecked
+            {
+                ulong k = (ulong)System.Diagnostics.Stopwatch.GetTimestamp() ^ ((ulong)(uint)System.Environment.TickCount << 32) ^ 0xD6E8FEB86659FD93UL;
+                k ^= k >> 30;
+                k *= 0xBF58476D1CE4E5B9UL;
+                k ^= k >> 27;
+                k *= 0x94D049BB133111EBUL;
+                return k ^ (k >> 31);
+            }
+        }
+
+        /// <summary>The bits of a float, read without allocating (no unsafe code, no BitConverter array).</summary>
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit)]
+        private struct FloatBits
+        {
+            [System.Runtime.InteropServices.FieldOffset(0)]
+            public float Value;
+
+            [System.Runtime.InteropServices.FieldOffset(0)]
+            public uint Bits;
         }
 
         // ---- Event queue ----
@@ -428,7 +632,9 @@ namespace EasterGame
             Crushed,
             Dashed,
             Shockwave,
-            Healed
+            Healed,
+            AbilityStarted,
+            AbilityEnded
         }
 
         /// <summary>One queued event. Only the payload that matches Kind is used.</summary>
@@ -442,6 +648,7 @@ namespace EasterGame
             public DashEvent DashData;
             public ShockwaveEvent ShockwaveData;
             public HealEvent HealData;
+            public AbilityEvent AbilityData;
         }
 
         private void Enqueue(EventKind kind, Egg egg)
@@ -497,6 +704,14 @@ namespace EasterGame
             QueuedEvent queued = default(QueuedEvent);
             queued.Kind = EventKind.Healed;
             queued.HealData = data;
+            queue.Add(queued);
+        }
+
+        private void EnqueueAbilityStarted(AbilityEvent data)
+        {
+            QueuedEvent queued = default(QueuedEvent);
+            queued.Kind = EventKind.AbilityStarted;
+            queued.AbilityData = data;
             queue.Add(queued);
         }
 
@@ -632,6 +847,28 @@ namespace EasterGame
                     if (handler != null)
                     {
                         handler(queued.HealData);
+                    }
+
+                    break;
+                }
+
+                case EventKind.AbilityStarted:
+                {
+                    Action<AbilityEvent> handler = AbilityStarted;
+                    if (handler != null)
+                    {
+                        handler(queued.AbilityData);
+                    }
+
+                    break;
+                }
+
+                case EventKind.AbilityEnded:
+                {
+                    Action<Egg> handler = AbilityEnded;
+                    if (handler != null)
+                    {
+                        handler(queued.Egg);
                     }
 
                     break;
