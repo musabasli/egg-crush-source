@@ -4,7 +4,8 @@ using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 using UnityEngine;
 
-// Editor-only: applies the Web release settings and builds the game for itch.io.
+// Editor-only: applies the release settings and builds the game, for the Web (the page that
+// plays in a browser, on a computer or a phone) and for Windows (the version people download).
 // Menu: Tools > Egg Crush.
 
 namespace EasterGame.EditorTools
@@ -12,8 +13,12 @@ namespace EasterGame.EditorTools
     public static class WebBuildSettings
     {
         public const string ProductName = "Egg Crush";
+        public const string Version = "1.0.0";
         public const string BuildFolder = "Builds/Web";
+        public const string WindowsBuildFolder = "Builds/Windows";
+        public const string WindowsExeName = "EggCrush.exe";
         private const string TemplateName = "PROJECT:EggCrush";
+        private const string IconPath = "Assets/Game/Icons/AppIcon.png";
 
         /// <summary>
         /// Settings for a Web release that runs on itch.io and on the game portals.
@@ -25,6 +30,7 @@ namespace EasterGame.EditorTools
             NamedBuildTarget target = NamedBuildTarget.WebGL;
 
             PlayerSettings.productName = ProductName;
+            PlayerSettings.bundleVersion = Version;
             PlayerSettings.runInBackground = true;
             // Go straight to the game's own menu. (Unity only honors this where the license allows it.)
             PlayerSettings.SplashScreen.show = false;
@@ -50,7 +56,7 @@ namespace EasterGame.EditorTools
             // Stored per machine in Library, not in the project.
             UnityEditor.WebGL.UserBuildSettings.codeOptimization = UnityEditor.WebGL.WasmCodeOptimization.DiskSize;
 
-            ExcludeDesktopQualityFromWeb();
+            UseFirstQualityLevelOnly("WebGL");
 
             AssetDatabase.SaveAssets();
 
@@ -97,10 +103,101 @@ namespace EasterGame.EditorTools
         }
 
         /// <summary>
-        /// The Web build only ever runs the first quality level ("Mobile"). Excluding the desktop level
-        /// keeps its render pipeline asset and shader variants out of the Web build.
+        /// Settings for the Windows version: a borderless full screen window that can also be resized
+        /// (Alt and Enter switch), the game's own icon, and the same picture quality as the Web version.
         /// </summary>
-        private static void ExcludeDesktopQualityFromWeb()
+        [MenuItem("Tools/Egg Crush/Apply Windows Release Settings")]
+        public static void ApplyWindows()
+        {
+            PlayerSettings.productName = ProductName;
+            PlayerSettings.bundleVersion = Version;
+            PlayerSettings.runInBackground = true;
+            PlayerSettings.SplashScreen.show = false;
+            PlayerSettings.fullScreenMode = FullScreenMode.FullScreenWindow;
+            PlayerSettings.defaultIsNativeResolution = true;
+            PlayerSettings.resizableWindow = true;
+            PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, ScriptingImplementation.Mono2x);
+
+            Texture2D icon = AssetDatabase.LoadAssetAtPath<Texture2D>(IconPath);
+            if (icon != null)
+            {
+                PlayerSettings.SetIcons(NamedBuildTarget.Unknown, new[] { icon }, IconKind.Any);
+            }
+            else
+            {
+                Debug.LogWarning("No icon at " + IconPath + ": the program keeps the default icon.");
+            }
+
+            UseFirstQualityLevelOnly("Standalone");
+            AssetDatabase.SaveAssets();
+
+            Debug.Log(
+                "Windows release settings applied and saved:\n"
+                + "  productName = " + PlayerSettings.productName + ", version = " + PlayerSettings.bundleVersion + "\n"
+                + "  fullScreenMode = " + PlayerSettings.fullScreenMode + ", resizableWindow = " + PlayerSettings.resizableWindow + "\n"
+                + "  scriptingBackend = " + PlayerSettings.GetScriptingBackend(NamedBuildTarget.Standalone) + "\n"
+                + "  icon = " + (icon != null ? IconPath : "default"));
+        }
+
+        /// <summary>
+        /// Build the Windows version into Builds/Windows. Unity switches the build target to Windows for it.
+        /// Afterwards the target goes back to what it was (normally Web), so the next Web build needs no
+        /// switching by hand.
+        /// </summary>
+        [MenuItem("Tools/Egg Crush/Build Windows")]
+        public static void BuildWindows()
+        {
+            // The program must carry the game's icon: without it, stop before anything is changed or built.
+            if (AssetDatabase.LoadAssetAtPath<Texture2D>(IconPath) == null)
+            {
+                Debug.LogError("Windows build stopped: no icon texture could be loaded from " + IconPath + ".");
+                return;
+            }
+
+            BuildTarget before = EditorUserBuildSettings.activeBuildTarget;
+            ApplyWindows();
+
+            var scenes = new System.Collections.Generic.List<string>();
+            foreach (EditorBuildSettingsScene scene in EditorBuildSettings.scenes)
+            {
+                if (scene.enabled)
+                {
+                    scenes.Add(scene.path);
+                }
+            }
+
+            // Start from an empty folder, so nothing from an older build is left in the download.
+            if (Directory.Exists(WindowsBuildFolder))
+            {
+                Directory.Delete(WindowsBuildFolder, true);
+            }
+
+            BuildPlayerOptions options = new BuildPlayerOptions();
+            options.scenes = scenes.ToArray();
+            options.locationPathName = WindowsBuildFolder + "/" + WindowsExeName;
+            options.target = BuildTarget.StandaloneWindows64;
+            options.targetGroup = BuildTargetGroup.Standalone;
+            options.options = BuildOptions.None;
+
+            BuildReport report = BuildPipeline.BuildPlayer(options);
+            BuildSummary summary = report.summary;
+            Debug.Log("Windows build " + summary.result + ": " + (summary.totalSize / (1024f * 1024f)).ToString("0.0")
+                + " MB in " + summary.totalTime.TotalMinutes.ToString("0.0") + " minutes, " + summary.totalErrors
+                + " errors, at " + Path.GetFullPath(WindowsBuildFolder));
+
+            if (EditorUserBuildSettings.activeBuildTarget != before)
+            {
+                EditorUserBuildSettings.SwitchActiveBuildTarget(BuildPipeline.GetBuildTargetGroup(before), before);
+            }
+        }
+
+        /// <summary>
+        /// The game only ever runs the first quality level ("Mobile"), on every platform, so the Windows
+        /// version looks like the Web version. Excluding the other levels for a platform keeps their render
+        /// pipeline assets and shader variants out of its build, and making the first level the platform's
+        /// default is what the player starts with.
+        /// </summary>
+        private static void UseFirstQualityLevelOnly(string platform)
         {
             Object[] assets = AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/QualitySettings.asset");
             if (assets == null || assets.Length == 0)
@@ -116,6 +213,40 @@ namespace EasterGame.EditorTools
             }
 
             bool changed = false;
+            SerializedProperty defaults = quality.FindProperty("m_PerPlatformDefaultQuality");
+            if (defaults != null && defaults.isArray)
+            {
+                for (int i = 0; i < defaults.arraySize; i++)
+                {
+                    SerializedProperty entry = defaults.GetArrayElementAtIndex(i);
+                    SerializedProperty key = entry.FindPropertyRelative("first");
+                    SerializedProperty value = entry.FindPropertyRelative("second");
+                    if (key != null && value != null && key.stringValue == platform && value.intValue != 0)
+                    {
+                        value.intValue = 0;
+                        changed = true;
+                    }
+                }
+            }
+
+            // The first level must be included for the platform, or the platform would have no level at all
+            // (this project's first level, "Mobile", started out excluded from Standalone).
+            if (levels.arraySize > 0)
+            {
+                SerializedProperty first = levels.GetArrayElementAtIndex(0).FindPropertyRelative("excludedTargetPlatforms");
+                if (first != null)
+                {
+                    for (int j = first.arraySize - 1; j >= 0; j--)
+                    {
+                        if (first.GetArrayElementAtIndex(j).stringValue == platform)
+                        {
+                            first.DeleteArrayElementAtIndex(j);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+
             for (int i = 1; i < levels.arraySize; i++)
             {
                 SerializedProperty excluded = levels.GetArrayElementAtIndex(i).FindPropertyRelative("excludedTargetPlatforms");
@@ -127,7 +258,7 @@ namespace EasterGame.EditorTools
                 bool found = false;
                 for (int j = 0; j < excluded.arraySize; j++)
                 {
-                    if (excluded.GetArrayElementAtIndex(j).stringValue == "WebGL")
+                    if (excluded.GetArrayElementAtIndex(j).stringValue == platform)
                     {
                         found = true;
                         break;
@@ -137,7 +268,7 @@ namespace EasterGame.EditorTools
                 if (!found)
                 {
                     excluded.InsertArrayElementAtIndex(excluded.arraySize);
-                    excluded.GetArrayElementAtIndex(excluded.arraySize - 1).stringValue = "WebGL";
+                    excluded.GetArrayElementAtIndex(excluded.arraySize - 1).stringValue = platform;
                     changed = true;
                 }
             }

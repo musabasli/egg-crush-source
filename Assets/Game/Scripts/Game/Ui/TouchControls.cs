@@ -8,7 +8,8 @@ namespace EasterGame
     /// <summary>
     /// The buttons that are on screen while the game runs. The Carrot Smash button is always there (with the key hint E
     /// on a desktop) and shows its cooldown as a filling disc. On a touch screen a big DASH button and a small PAUSE
-    /// button join it. A button acts when it is pressed, not when it is released: it sets HudInput.AbilityRequested or
+    /// button join it, and the floating stick is drawn where the steering finger is (the player brain reports it in
+    /// HudInput). A button acts when it is pressed, not when it is released: it sets HudInput.AbilityRequested or
     /// HudInput.DashRequested for the player brain to take, and the player brain ignores presses that start on one
     /// (HudInput.IsOverControl, answered by IsOver). The buttons are built from uGUI parts and an EventTrigger,
     /// so no script of ours is attached to a GameObject.
@@ -18,15 +19,22 @@ namespace EasterGame
         /// <summary>A press this close to a button counts as on it, so thumbs do not miss.</summary>
         private const float PadPixels = 14f;
 
+        /// <summary>The stick's knob, as a share of the stick's reach.</summary>
+        private const float KnobShare = 0.46f;
+
         private readonly UiPanel panel;
+        private readonly RectTransform panelRect;
         private readonly RoundControl ability;
         private readonly RoundControl dash;
         private readonly RectTransform pauseRect;
         private readonly Image pauseBack;
+        private readonly RectTransform stickBase;
+        private readonly RectTransform stickKnob;
         private readonly Vector3[] corners = new Vector3[4];
 
         private bool touchMode;
         private bool compact;
+        private bool stickShown;
         private float abilityRequestAge;
         private float dashRequestAge;
         private float time;
@@ -36,6 +44,19 @@ namespace EasterGame
             RectTransform rt = UiKit.Rect("PlayControls", parent);
             UiKit.Stretch(rt);
             panel = new UiPanel(rt, true);
+            panelRect = rt;
+
+            // The floating stick: a soft disc where the finger landed and a knob under the finger. Neither
+            // catches presses. They are built first, so the buttons are drawn over them.
+            Vector2 middle = new Vector2(0.5f, 0.5f);
+            stickBase = UiKit.Rect("StickBase", rt);
+            UiKit.SetFixed(stickBase, middle, middle, Vector2.zero, new Vector2(200f, 200f));
+            UiKit.AddDisc(stickBase, Palette.WithAlpha(Palette.UiTextDark, 0.3f)).raycastTarget = false;
+            stickKnob = UiKit.Rect("StickKnob", rt);
+            UiKit.SetFixed(stickKnob, middle, middle, Vector2.zero, new Vector2(90f, 90f));
+            UiKit.AddDisc(stickKnob, Palette.WithAlpha(Palette.UiText, 0.6f)).raycastTarget = false;
+            stickBase.gameObject.SetActive(false);
+            stickKnob.gameObject.SetActive(false);
 
             ability = BuildRound(rt, "Ability", Palette.UiAbility, "SMASH", PressAbility);
             dash = BuildRound(rt, "Dash", Palette.UiDash, "DASH", PressDash);
@@ -131,6 +152,42 @@ namespace EasterGame
             Reach(ability.Back);
             Reach(dash.Back);
             Reach(pauseBack);
+            TickStick();
+        }
+
+        /// <summary>Draw the floating stick where the player brain says the steering finger is.</summary>
+        private void TickStick()
+        {
+            float scale = Mathf.Abs(panelRect.lossyScale.x);
+            bool show = touchMode && panel.Wanted && panel.Visible && HudInput.StickActive && HudInput.StickRadius > 0f && scale > 0.0001f;
+            if (show != stickShown)
+            {
+                stickShown = show;
+                stickBase.gameObject.SetActive(show);
+                stickKnob.gameObject.SetActive(show);
+            }
+
+            if (!show)
+            {
+                return;
+            }
+
+            // The canvas is an overlay canvas, so screen pixels become its own units through its scale.
+            Vector2 origin;
+            Vector2 finger;
+            if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(panelRect, HudInput.StickOrigin, null, out origin)
+                || !RectTransformUtility.ScreenPointToLocalPointInRectangle(panelRect, HudInput.StickOrigin + HudInput.StickOffset, null, out finger))
+            {
+                return;
+            }
+
+            float reach = HudInput.StickRadius / scale;
+            float baseSize = reach * 2f * (1f + KnobShare * 0.5f);
+            float knobSize = reach * 2f * KnobShare;
+            stickBase.localPosition = new Vector3(origin.x, origin.y, 0f);
+            stickBase.sizeDelta = new Vector2(baseSize, baseSize);
+            stickKnob.localPosition = new Vector3(finger.x, finger.y, 0f);
+            stickKnob.sizeDelta = new Vector2(knobSize, knobSize);
         }
 
         /// <summary>Show how far the Carrot Smash has recharged (0 just used, 1 ready) and the seconds left.</summary>
@@ -192,22 +249,13 @@ namespace EasterGame
         /// </summary>
         public bool IsOver(Vector2 screenPoint)
         {
-            if (!panel.Wanted || !panel.Visible)
+            // Off touch mode no button catches presses (the Carrot Smash button only shows its cooldown there).
+            if (!touchMode || !panel.Wanted || !panel.Visible)
             {
                 return false;
             }
 
-            if (IsOverRect(ability.Rect, screenPoint))
-            {
-                return true;
-            }
-
-            if (touchMode)
-            {
-                return IsOverRect(dash.Rect, screenPoint) || IsOverRect(pauseRect, screenPoint);
-            }
-
-            return false;
+            return IsOverRect(ability.Rect, screenPoint) || IsOverRect(dash.Rect, screenPoint) || IsOverRect(pauseRect, screenPoint);
         }
 
         private bool IsOverRect(RectTransform rect, Vector2 screenPoint)
@@ -272,6 +320,10 @@ namespace EasterGame
 
             dash.Rect.gameObject.SetActive(touchMode);
             pauseRect.gameObject.SetActive(touchMode);
+
+            // On a desktop the Carrot Smash button only shows its cooldown: the pointer is hidden while a wave is on,
+            // so the button must not catch a click meant as a dash. E and the right mouse button swing the hammer.
+            ability.Back.raycastTarget = touchMode;
 
             if (touchMode)
             {

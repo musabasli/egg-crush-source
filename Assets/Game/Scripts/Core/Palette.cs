@@ -55,6 +55,8 @@ namespace EasterGame
         public static readonly Color Spark = Hex(0xFFE23A);
         public static readonly Color Puff = Hex(0xFFF1DC);
         public static readonly Color Telegraph = Hex(0xEE3A46);
+        /// <summary>The front guard arc of the player's egg.</summary>
+        public static readonly Color Guard = Hex(0x2E8CFF);
 
         // Ability (the carrot hammer) and spin effects
         public static readonly Color Carrot = Hex(0xFF7A1A);

@@ -137,6 +137,24 @@ namespace EasterGame.Tests
         }
 
         [Test]
+        public void AnEditedLookIsNoticedAtTheNextStep()
+        {
+            // The front guard is centered on Egg.Look, so a cheat engine might keep the player looking at whatever is
+            // about to hit it.
+            ArenaSim sim = new ArenaSim(SimTestUtil.QuietConfig());
+            Egg player = SimTestUtil.SpawnPlayer(sim, Vector2.zero, Vector2.zero, SimTestUtil.Stats());
+            player.Control.Steer = new Vector2(1f, 0f);
+            SimTestUtil.Steps(sim, 10);
+            Assert.AreEqual(1f, player.Look.x, 1e-4f, "the look followed the steering");
+            Assert.IsTrue(sim.StateIntact, "a look turned by the steering is the sim's own change");
+
+            player.Look = new Vector2(-1f, 0f);
+            Assert.IsTrue(sim.StateIntact, "nothing is noticed before the sim runs again");
+            sim.Step();
+            Assert.IsFalse(sim.StateIntact);
+        }
+
+        [Test]
         public void ChangesThroughTheSimAndToStatsBrainControlAndTintNeverCount()
         {
             ArenaSim sim = SimTestUtil.BuildBattle(true, 2f);

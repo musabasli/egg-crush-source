@@ -511,6 +511,8 @@ namespace EasterGame
                 h = MixFloat(h, c.HitIntensitySpeed);
                 h = MixFloat(h, c.SpinKickMinSpeed);
                 h = MixFloat(h, c.ShockwaveEdgePush);
+                h = MixFloat(h, c.PlayerGuardArc);
+                h = MixFloat(h, c.PlayerGuardTaken);
             }
 
             h = MixFloat(h, GameTuning.WaveIntroDelay);

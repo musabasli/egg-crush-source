@@ -12,7 +12,9 @@ namespace EasterGame.Tests
 
         /// <summary>
         /// Every outside influence switched off (huge arena, no bowl, no drag, no spin kick, no knockback,
-        /// no stun, no graces), so a test can switch on only the rule it checks. Damage rules stay at defaults.
+        /// no stun, no graces, no front guard), so a test can switch on only the rule it checks. The other damage
+        /// rules stay at defaults. The front guard is off so that what the player takes does not depend on where it
+        /// happens to look; GuardTests switches it on.
         /// </summary>
         public static ArenaConfig QuietConfig()
         {
@@ -27,6 +29,7 @@ namespace EasterGame.Tests
             config.StunPerDamage = 0f;
             config.PlayerHurtGrace = 0f;
             config.SpawnGrace = 0f;
+            config.PlayerGuardArc = 0f;
             return config;
         }
 
@@ -106,6 +109,7 @@ namespace EasterGame.Tests
                     .Append(" p ").Append(F(egg.Position.x)).Append(' ').Append(F(egg.Position.y))
                     .Append(" v ").Append(F(egg.Velocity.x)).Append(' ').Append(F(egg.Velocity.y))
                     .Append(" f ").Append(F(egg.Facing.x)).Append(' ').Append(F(egg.Facing.y))
+                    .Append(" l ").Append(F(egg.Look.x)).Append(' ').Append(F(egg.Look.y))
                     .Append(" shell ").Append(F(egg.Shell))
                     .Append(" dash ").Append(F(egg.DashCooldownLeft)).Append(' ').Append(F(egg.DashTimeLeft))
                     .Append(" stun ").Append(F(egg.StunLeft))
@@ -118,7 +122,8 @@ namespace EasterGame.Tests
             for (int i = 0; i < log.Hits.Count; i++)
             {
                 HitEvent hit = log.Hits[i];
-                text.Append(hit.Tick).Append(':').Append(F(hit.ClosingSpeed)).Append('/').Append(F(hit.DamageToA)).Append('/').Append(F(hit.DamageToB)).Append(';');
+                text.Append(hit.Tick).Append(':').Append(F(hit.ClosingSpeed)).Append('/').Append(F(hit.DamageToA)).Append('/').Append(F(hit.DamageToB))
+                    .Append('/').Append(hit.GuardedA ? 'g' : '-').Append(hit.GuardedB ? 'g' : '-').Append(';');
             }
 
             return text.ToString();

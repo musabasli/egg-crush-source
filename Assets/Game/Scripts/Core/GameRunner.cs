@@ -60,6 +60,13 @@ namespace EasterGame
             GameClock.RunningFor = 0f;
             HudInput.Reset();
 
+            // A desktop program has no browser to pace it and the quality levels set no vSync, so follow the monitor.
+            RuntimePlatform platform = Application.platform;
+            if (platform == RuntimePlatform.WindowsPlayer || platform == RuntimePlatform.OSXPlayer || platform == RuntimePlatform.LinuxPlayer)
+            {
+                QualitySettings.vSyncCount = 1;
+            }
+
             if (config == null)
             {
                 config = new ArenaConfig();
@@ -97,6 +104,7 @@ namespace EasterGame
             GameClock.SimRunning = running;
             GameClock.Dt = running && !sim.IsFrozen ? simDt : 0f;
             wasRunning = running;
+            SyncCursor(running);
         }
 
         private void OnApplicationFocus(bool hasFocus)
@@ -104,6 +112,7 @@ namespace EasterGame
             SyncAudioMute();
             if (!hasFocus)
             {
+                ShowCursor();
                 PauseForFocusLoss();
             }
         }
@@ -114,7 +123,34 @@ namespace EasterGame
             SyncAudioMute();
             if (isPaused)
             {
+                ShowCursor();
                 PauseForFocusLoss();
+            }
+        }
+
+        private void OnDisable()
+        {
+            ShowCursor();
+        }
+
+        /// <summary>
+        /// The mouse does not steer the egg, so its pointer only gets in the way while a wave is on. It is
+        /// hidden then, and shown on every menu and whenever the game is not in front.
+        /// </summary>
+        private void SyncCursor(bool running)
+        {
+            bool visible = !running || !Application.isFocused;
+            if (Cursor.visible != visible)
+            {
+                Cursor.visible = visible;
+            }
+        }
+
+        private static void ShowCursor()
+        {
+            if (!Cursor.visible)
+            {
+                Cursor.visible = true;
             }
         }
 
@@ -148,6 +184,7 @@ namespace EasterGame
 
         private void OnDestroy()
         {
+            ShowCursor();
             if (flow != null)
             {
                 flow.Dispose();

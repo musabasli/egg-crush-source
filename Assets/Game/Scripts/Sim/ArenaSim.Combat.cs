@@ -1,6 +1,7 @@
 using UnityEngine;
 
-// Combat half of ArenaSim: impact damage, launch, wall slam, crush, shockwave and heal.
+// Combat half of ArenaSim: impact damage, the player's front guard, launch, wall slam, crush, shockwave
+// and heal.
 //
 // Impact damage (velocities from before the bounce):
 //   n = unit normal from A to B, closing = dot(vA - vB, n).
@@ -9,6 +10,20 @@ using UnityEngine;
 //   shareA = weightA / (weightA + weightB); pool = (closing - MinImpact) * DamagePerSpeed.
 //   toB = pool * 2 * shareA * A.ImpactDamage (* A.DashDamageMult while dashing, * LaunchDamageMult while launched).
 //   toA mirrors it with 1 - shareA. So the egg that carries more speed and mass into the hit deals more and takes less.
+//   Then the front guard below may cut toA or toB before it is applied.
+//
+// Front guard (ArenaConfig.PlayerGuardArc and PlayerGuardTaken): an egg of Team.Player takes less from an egg that
+// hits it where it is looking.
+//   From A the other egg lies along n, from B along -n. The hit on A is on its front when
+//   dot(A.Look, n) >= cos(PlayerGuardArc / 2), the hit on B when dot(B.Look, -n) >= cos(PlayerGuardArc / 2).
+//   An arc of 360 degrees or more guards every direction.
+//   A guarded toA (or toB) is multiplied by PlayerGuardTaken, clamped to 0..1, before it is applied, so the
+//   knockback and the stun that follow from the damage shrink with it. HitEvent.GuardedA (or GuardedB) is set
+//   when the guard cut the damage and the egg still lost shell.
+//   The guard is off while PlayerGuardArc is zero or less or PlayerGuardTaken is one or more (NaN in either also
+//   switches it off), and a look that is not a usable direction guards nothing.
+//   Only impacts between eggs are guarded: wall slams, shockwaves, the hammer and IArenaSim.Damage never are, and
+//   enemies never guard, whatever they look at.
 //
 // Who may hurt whom:
 //   Different teams: always, except that a launched egg never hurts its launcher's team.
@@ -76,6 +91,23 @@ namespace EasterGame
                 }
             }
 
+            // The front guard: from A the other egg lies along the normal, from B against it.
+            bool guardA = rawToA > 0f && IsGuarded(a, normal);
+            bool guardB = rawToB > 0f && IsGuarded(b, -normal);
+            if (guardA || guardB)
+            {
+                float taken = SafeClamp(config.PlayerGuardTaken, 0f, 1f);
+                if (guardA)
+                {
+                    rawToA *= taken;
+                }
+
+                if (guardB)
+                {
+                    rawToB *= taken;
+                }
+            }
+
             float toB = rawToB > 0f ? ApplyDamage(b, rawToB, a, creditForB, CrushCause.Impact, 0, true) : 0f;
             float toA = rawToA > 0f ? ApplyDamage(a, rawToA, b, creditForA, CrushCause.Impact, 0, true) : 0f;
             StunFromDamage(b, toB);
@@ -96,6 +128,9 @@ namespace EasterGame
                 hit.Damaging = damaging;
                 hit.Tick = tick;
                 hit.ByAbility = false;
+                // Only when the guard cut the damage and the egg still lost shell (a grace can stop it entirely).
+                hit.GuardedA = guardA && toA > 0f;
+                hit.GuardedB = guardB && toB > 0f;
                 EnqueueHit(hit);
             }
 
@@ -114,6 +149,40 @@ namespace EasterGame
             {
                 Knock(a, -normal, toA, creditForA);
             }
+        }
+
+        /// <summary>
+        /// True when an impact on this egg lands on its front guard: the egg is on the player's team, the guard is on
+        /// (PlayerGuardArc above zero, PlayerGuardTaken below one), and the other egg, which lies along the unit vector
+        /// towardOther, is within PlayerGuardArc / 2 of the egg's Look. An arc of 360 degrees or more guards every
+        /// direction. A broken look (zero, tiny or non-finite, only possible after an outside edit) guards nothing.
+        /// </summary>
+        private bool IsGuarded(Egg victim, Vector2 towardOther)
+        {
+            if (victim.Team != Team.Player)
+            {
+                return false;
+            }
+
+            // Written so that NaN fails both tests and switches the guard off.
+            float arc = config.PlayerGuardArc;
+            if (!(arc > 0f) || !(config.PlayerGuardTaken < 1f))
+            {
+                return false;
+            }
+
+            if (arc >= 360f)
+            {
+                return true;
+            }
+
+            Vector2 look;
+            if (!TryNormalize(victim.Look, out look))
+            {
+                return false;
+            }
+
+            return Vector2.Dot(look, towardOther) >= Mathf.Cos(arc * 0.5f * Mathf.Deg2Rad);
         }
 
         private static bool CanHurt(Egg dealer, Egg receiver)

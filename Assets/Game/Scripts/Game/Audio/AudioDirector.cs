@@ -172,6 +172,9 @@ namespace EasterGame
         private const float SwingGain = 0.8f;
         private const float PickGain = 0.7f;
         private const float GameOverGain = 0.7f;
+        private const float GuardGain = 0.8f;
+        /// <summary>The guard tap is the light hit sound played this much higher.</summary>
+        private const float GuardPitch = 1.7f;
 
         /// <summary>A heavy hit that comes in the same step as a crush (the killing blow) is pulled down to this share.</summary>
         private const float HeavyHitUnderCrack = 0.5f;
@@ -577,7 +580,16 @@ namespace EasterGame
                 || (h.B != null && h.B.Team == Team.Player && h.DamageToB > 0f);
             if (playerHurt)
             {
-                PlayHurt();
+                bool guarded = (h.GuardedA && h.A != null && h.A.Team == Team.Player)
+                    || (h.GuardedB && h.B != null && h.B.Team == Team.Player);
+                if (guarded)
+                {
+                    PlayGuard();
+                }
+                else
+                {
+                    PlayHurt();
+                }
             }
 
             // Tiny bumps stay silent.
@@ -653,6 +665,18 @@ namespace EasterGame
             if (Gate(Channel.Hurt, GameTuning.HurtMinInterval))
             {
                 Play(playerHurt, 0.9f, 1f + rng.Range(-0.04f, 0.04f), SoundPriority.High, 0f, false);
+            }
+        }
+
+        /// <summary>
+        /// The player took the hit on its front guard: a light, high tap instead of the hurt sound. It shares the
+        /// hurt sound's gate, so the two never pile up.
+        /// </summary>
+        private void PlayGuard()
+        {
+            if (Gate(Channel.Hurt, GameTuning.HurtMinInterval))
+            {
+                Play(Pick(hitLight, ref lastHitLight), GuardGain, GuardPitch + rng.Range(-0.05f, 0.05f), SoundPriority.High, 0f, false);
             }
         }
 

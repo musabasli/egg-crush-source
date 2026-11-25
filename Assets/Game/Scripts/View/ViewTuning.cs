@@ -63,16 +63,40 @@ namespace EasterGame
         public static float DashLatchSeconds = 0.4f;
         /// <summary>An ability press waits this long for the sim to take it.</summary>
         public static float AbilityLatchSeconds = 0.4f;
-        /// <summary>The mouse counts as moved after this many pixels.</summary>
-        public static float MouseMoveThresholdPx = 3f;
         /// <summary>A touch shorter than this is a tap.</summary>
         public static float TapMaxSeconds = 0.25f;
-        /// <summary>A touch that moves less than this is a tap.</summary>
-        public static float TapMaxPixels = 26f;
+        /// <summary>A touch that moves less than this share of the stick's reach is a tap.</summary>
+        public static float TapMaxTravel = 0.3f;
         /// <summary>After any touch, the mouse is ignored for this many seconds (browsers can fake mouse events after a tap).</summary>
         public static float TouchPriorityWindow = 1.5f;
-        /// <summary>Distance from the pointer where the egg starts to ease off.</summary>
-        public static float PointerSlowRadius = 2.5f;
+        /// <summary>The touch stick's reach, as a share of the shorter side of the screen.</summary>
+        public static float StickRadiusShare = 0.14f;
+        /// <summary>The reach is never shorter or longer than this, in pixels.</summary>
+        public static float StickRadiusMinPx = 44f;
+        public static float StickRadiusMaxPx = 190f;
+        /// <summary>The inner part of the reach that does not steer yet (0..1).</summary>
+        public static float StickDeadZone = 0.16f;
+
+        // ---- Front guard (the arc on the floor that shows where the player's egg is looking) ----
+
+        /// <summary>Inner and outer edge of the arc, in egg radii.</summary>
+        public static float GuardInner = 1.24f;
+        public static float GuardOuter = 1.66f;
+        public static int GuardSegments = 28;
+        /// <summary>Height above the floor.</summary>
+        public static float GuardLift = 0.07f;
+        /// <summary>How fast the arc turns toward where the egg looks.</summary>
+        public static float GuardTurnFollow = 22f;
+        /// <summary>How see-through the arc is while nothing happens, and how fast it fades in and out.</summary>
+        public static float GuardIdleAlpha = 0.9f;
+        public static float GuardFadeSpeed = 9f;
+        /// <summary>A guarded hit: the arc flashes to full for this long and swells by this much.</summary>
+        public static float GuardFlashSeconds = 0.32f;
+        public static float GuardFlashSwell = 0.3f;
+        /// <summary>The ring that pops at the point of a guarded hit, in meters.</summary>
+        public static float GuardPingRadius = 1.1f;
+        /// <summary>Camera shake of a guarded hit, relative to the same hit unguarded.</summary>
+        public static float GuardShakeMult = 0.5f;
 
         // ---- Arena ----
 

@@ -339,6 +339,8 @@ namespace EasterGame
     /// </summary>
     public static class FxQueue
     {
+        /// <summary>The player's guard arc lies on the floor, over the shadows and puddles.</summary>
+        public const int Guard = 3003;
         public const int Ring = 3005;
         public const int Ghost = 3006;
         public const int Ribbon = 3007;

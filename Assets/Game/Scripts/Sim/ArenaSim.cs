@@ -11,14 +11,14 @@ using UnityEngine;
 //
 // The class is split over four files:
 //   ArenaSim.cs          state, the public API, Advance and Step, the event queue
-//   ArenaSim.Physics.cs  timers, brains, dash, steering, egg contacts, the rim, the safety net
-//   ArenaSim.Combat.cs   impact damage, launch, wall slam, crush, shockwave, heal, armor
+//   ArenaSim.Physics.cs  timers, brains, dash, steering, look, egg contacts, the rim, the safety net
+//   ArenaSim.Combat.cs   impact damage, the player's front guard, launch, wall slam, crush, shockwave, heal, armor
 //   ArenaSim.Ability.cs  the Carrot Smash: swing, sweep, hammer hits
 //
-// One fixed step runs, in order: timers (a swing whose time ran out ends here), brains (Think), dash,
-// swing start and movement, egg contacts (impulse, spin kick, damage), the rim (bounce, wall slam), a
-// second separation pass and rim clamp, the hammer sweep, the safety net, crushes (heal, shockwave chains),
-// and finally dead eggs leave the list (a swing they were in the middle of ends first).
+// One fixed step runs, in order: timers (a swing whose time ran out ends here), brains (Think), look, dash,
+// swing start and movement, egg contacts (impulse, spin kick, damage cut by the front guard), the rim (bounce,
+// wall slam), a second separation pass and rim clamp, the hammer sweep, the safety net, crushes (heal, shockwave
+// chains), and finally dead eggs leave the list (a swing they were in the middle of ends first).
 //
 // Event delivery. Every event goes through one queue, so the order is always the order things happened.
 //   Inside a step (contacts, crushes, or a brain calling Spawn, Heal, Damage, Despawn or Clear): raised
@@ -275,6 +275,7 @@ namespace EasterGame
             egg.PrevPosition = egg.Position;
             egg.Velocity = LimitSpeed(velocity);
             egg.Facing = InitialFacing(egg.Position, egg.Velocity);
+            egg.Look = egg.Facing;
             egg.SpawnGraceLeft = Mathf.Max(0f, config.SpawnGrace);
 
             eggs.Add(egg);
@@ -502,8 +503,8 @@ namespace EasterGame
         }
 
         /// <summary>
-        /// A keyed hash of every egg's sim state: identity, position, velocity, facing, shell, every timer and buffer,
-        /// the attacker bookkeeping and the hammer swing. Not Stats, Brain, Control or Tint, which others may change.
+        /// A keyed hash of every egg's sim state: identity, position, velocity, facing, look, shell, every timer and
+        /// buffer, the attacker bookkeeping and the hammer swing. Not Stats, Brain, Control or Tint, which others may change.
         /// It only reads, and it allocates nothing.
         /// </summary>
         private ulong ComputeSeal()
@@ -523,6 +524,7 @@ namespace EasterGame
                     h = MixVector(h, egg.PrevPosition);
                     h = MixVector(h, egg.Velocity);
                     h = MixVector(h, egg.Facing);
+                    h = MixVector(h, egg.Look);
                     h = MixFloat(h, egg.Shell);
                     h = MixFloat(h, egg.DashCooldownLeft);
                     h = MixFloat(h, egg.DashTimeLeft);

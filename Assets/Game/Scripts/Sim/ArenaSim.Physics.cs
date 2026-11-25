@@ -5,6 +5,12 @@ using UnityEngine;
 // Spin convention: SpinDir +1 spins clockwise seen from above (sim x to the right, sim y up the screen),
 // which is a growing Unity yaw around +Y, the way EggView draws it. The spin kicks below follow from that.
 //
+// Look (Egg.Look, the center of the player's front guard): it starts as the spawn Facing. In the movement pass,
+// steering longer than FacingMinSteer turns it to the steering direction. That is the steering the brain asked
+// for, so a stunned egg still turns its look even though the stun weakens the push. A dash that starts turns it
+// to the dash direction. Nothing else does: the velocity never turns it, so drifting and knockback leave it where
+// it was. Facing, by contrast, follows the velocity whenever the egg moves.
+//
 // Hardening: every stat is read through SafeClamp (NaN, infinite, zero or negative values become the
 // nearest sane value), control vectors are sanitized, and EnforceFiniteState repairs anything left over at
 // the end of each step, so no step ever leaves a non-finite position, velocity or shell behind.
@@ -28,7 +34,10 @@ namespace EasterGame
         /// <summary>Squared length below which a direction counts as zero.</summary>
         private const float NearZeroSqr = 1e-6f;
         private const float FacingMinSpeed = 0.5f;
+        /// <summary>Steering shorter than this turns neither Facing nor Look.</summary>
         private const float FacingMinSteer = 0.1f;
+        /// <summary>How far the squared length of Look may stray from one before the safety net normalizes it again.</summary>
+        private const float LookUnitSlack = 1e-4f;
 
         // ---- Small helpers ----
 
@@ -237,6 +246,13 @@ namespace EasterGame
                     steerLength = usable ? 1f : 0f;
                 }
 
+                // Look follows the steering as asked for (ApplySteering weakens a copy while stunned), never the
+                // velocity. A dash that starts just below turns it to the dash direction instead.
+                if (steerLength > FacingMinSteer)
+                {
+                    egg.Look = steer / steerLength;
+                }
+
                 if (control.Dash)
                 {
                     RequestDash(egg, control.DashDir, steer);
@@ -313,6 +329,7 @@ namespace EasterGame
             float along = Vector2.Dot(egg.Velocity, direction);
             egg.Velocity = direction * Mathf.Max(SafeClamp(egg.Stats.DashSpeed, 0f, MaxSpeedLimit), along);
             egg.Facing = direction;
+            egg.Look = direction;
 
             DashEvent dash;
             dash.Egg = egg;
@@ -583,7 +600,7 @@ namespace EasterGame
         /// <summary>
         /// Last line of defense, run once at the end of every step: whatever bad input got this far (a broken
         /// stat, a NaN in the tuning), no egg leaves the step with a non-finite position, velocity, shell,
-        /// facing or hammer angle.
+        /// facing or hammer angle, nor with a look that is not a finite unit vector.
         /// </summary>
         private void EnforceFiniteState()
         {
@@ -617,6 +634,17 @@ namespace EasterGame
                 if (!TryNormalize(egg.Facing, out facing))
                 {
                     egg.Facing = new Vector2(0f, 1f);
+                }
+
+                // The same repair for Look, which the front guard measures angles from, so it also must stay unit.
+                Vector2 look;
+                if (!TryNormalize(egg.Look, out look))
+                {
+                    egg.Look = new Vector2(0f, 1f);
+                }
+                else if (Mathf.Abs(egg.Look.sqrMagnitude - 1f) > LookUnitSlack)
+                {
+                    egg.Look = look;
                 }
 
                 if (float.IsNaN(egg.AbilityAngle) || float.IsInfinity(egg.AbilityAngle))

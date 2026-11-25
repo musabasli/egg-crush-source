@@ -25,7 +25,8 @@ using UnityEngine;
 //   slip past the hammer by moving against the sweep between two steps. Each egg is hit at most once per swing.
 //   A hit removes AbilityDamage times the user's ImpactDamage (SpawnGrace still protects the shell), sets the
 //   egg's velocity to ArenaConfig.AbilityKnockback over the square root of its mass, straight away from the
-//   user, stuns it for ArenaConfig.AbilityStun and launches it with the user as launcher.
+//   user, stuns it for ArenaConfig.AbilityStun and launches it with the user as launcher. The player's front
+//   guard never cuts a hammer hit, so HitEvent.GuardedA and GuardedB are always false for it.
 //
 // The armor
 //   While swinging, an egg takes no damage, knockback, stun or launch from contacts, wall slams, shockwaves or
@@ -214,6 +215,8 @@ namespace EasterGame
             hit.Damaging = dealt > 0f;
             hit.Tick = tick;
             hit.ByAbility = true;
+            hit.GuardedA = false;
+            hit.GuardedB = false;
             EnqueueHit(hit);
 
             if (!armored)

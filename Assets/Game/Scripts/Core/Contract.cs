@@ -151,6 +151,13 @@ namespace EasterGame
         /// is zero, DamageToA is zero, Point is on B's edge facing A, and Intensity01 is one.
         /// </summary>
         public bool ByAbility;
+        /// <summary>
+        /// True when A took damage in this hit and its front guard cut that damage (B hit A where A was looking,
+        /// see ArenaConfig.PlayerGuardArc). DamageToA is the amount after the cut. Always false for hammer hits.
+        /// </summary>
+        public bool GuardedA;
+        /// <summary>The same for B: B took damage and its front guard cut it.</summary>
+        public bool GuardedB;
     }
 
     /// <summary>An egg hit the rim hard enough to matter.</summary>
@@ -238,7 +245,8 @@ namespace EasterGame
     }
 
     /// <summary>
-    /// On-screen controls for touch screens. The HUD writes here, the player brain reads.
+    /// On-screen controls for touch screens. The HUD writes the button presses here and the player brain
+    /// reads them. The stick fields go the other way.
     /// </summary>
     public static class HudInput
     {
@@ -253,6 +261,21 @@ namespace EasterGame
         /// Input System reports pointer positions) lies on an interactive HUD control. May be null.
         /// </summary>
         public static Func<Vector2, bool> IsOverControl;
+
+        // The floating stick of touch screens runs the other way: the player brain writes it every frame
+        // and the HUD only draws it.
+
+        /// <summary>True while a finger is steering.</summary>
+        public static bool StickActive;
+
+        /// <summary>Where the stick is anchored on screen (pixels, origin at the bottom left).</summary>
+        public static Vector2 StickOrigin;
+
+        /// <summary>The finger's offset from the anchor in pixels, never longer than StickRadius.</summary>
+        public static Vector2 StickOffset;
+
+        /// <summary>The stick's reach in pixels: full throttle at this distance from the anchor.</summary>
+        public static float StickRadius;
 
         /// <summary>
         /// True if the position is on an interactive HUD control. The player brain must ignore any touch
@@ -269,6 +292,10 @@ namespace EasterGame
             DashRequested = false;
             AbilityRequested = false;
             IsOverControl = null;
+            StickActive = false;
+            StickOrigin = Vector2.zero;
+            StickOffset = Vector2.zero;
+            StickRadius = 0f;
         }
     }
 

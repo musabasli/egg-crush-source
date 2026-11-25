@@ -19,6 +19,7 @@ namespace EasterGame
         private CrushFx fx;
         private SparkField sparks;
         private AbilityFx ability;
+        private GuardFx guard;
         private EasterGame.PlayerBrain brain;
         private Transform eggParent;
         private readonly List<EggView> active = new List<EggView>(32);
@@ -70,6 +71,7 @@ namespace EasterGame
             fx = new CrushFx(transform, assets, arena, rig);
             sparks = new SparkField(transform, assets);
             ability = new AbilityFx(transform, assets, arena, fx, sim);
+            guard = new GuardFx(transform, assets, arena, sim);
             eggParent = ViewAssets.NewChild(transform, "Eggs");
 
             GameObject brainObject = new GameObject("PlayerBrain");
@@ -156,6 +158,7 @@ namespace EasterGame
                 fx.Clear();
                 sparks.Clear();
                 ability.Clear();
+                guard.Clear();
             }
 
             lastTick = sim.Tick;
@@ -172,6 +175,7 @@ namespace EasterGame
             fx.Tick(dt);
             sparks.Tick(dt, cameraRotation);
             ability.Tick(alpha, dt, udt);
+            guard.Tick(alpha, udt);
 
             if (warmRoot != null)
             {
@@ -290,8 +294,20 @@ namespace EasterGame
 
             bool playerHurt = (e.A != null && e.A.Team == Team.Player && e.DamageToA > 0f)
                 || (e.B != null && e.B.Team == Team.Player && e.DamageToB > 0f);
+            bool guarded = (e.GuardedA && e.A != null && e.A.Team == Team.Player)
+                || (e.GuardedB && e.B != null && e.B.Team == Team.Player);
             fx.HitBurst(e.Point, strength);
-            rig.Shake(strength * ViewTuning.HitShake * (playerHurt ? ViewTuning.PlayerHurtShakeMult : 1f));
+            float shake = strength * ViewTuning.HitShake * (playerHurt ? ViewTuning.PlayerHurtShakeMult : 1f);
+            if (guarded)
+            {
+                // The hit landed where the player's egg was looking: the arc lights up, a ring pops at the
+                // point of contact, and the screen takes it more calmly.
+                guard.Flash();
+                fx.Ring(e.Point, ViewTuning.GuardPingRadius);
+                shake *= ViewTuning.GuardShakeMult;
+            }
+
+            rig.Shake(shake);
             rig.Kick(e.Normal, strength * ViewTuning.HitKick);
             if (strength >= ViewTuning.MinStopIntensity)
             {
@@ -480,6 +496,7 @@ namespace EasterGame
             }
 
             ability.Warm();
+            AddWarm(guard.Mesh, guard.Material);
 
             EggKind[] kinds = { EggKind.Player, EggKind.Chaser, EggKind.Charger, EggKind.Tank };
             for (int i = 0; i < kinds.Length; i++)

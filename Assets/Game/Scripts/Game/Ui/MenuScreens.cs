@@ -13,9 +13,9 @@ namespace EasterGame
     internal sealed class MenuScreens
     {
         private const string MouseKeys = "MOVE\nDASH\nSMASH\nPAUSE";
-        private const string MouseDescriptions = "mouse or WASD\nleft click or Space\nE or right click\nEsc or P";
+        private const string MouseDescriptions = "W A S D\nSpace or left click\nE or right click\nEsc or P";
         private const string TouchKeys = "MOVE\nDASH\nSMASH\nPAUSE";
-        private const string TouchDescriptions = "drag a finger\nDASH button or tap\nSMASH button\nPAUSE button";
+        private const string TouchDescriptions = "drag anywhere\nDASH button or tap\nSMASH button\nPAUSE button";
 
         private readonly RectTransform root;
 
@@ -36,6 +36,8 @@ namespace EasterGame
         private UiButton howToButton;
         private UiButton soundMain;
         private UiButton musicMain;
+        /// <summary>Only in a desktop program. Null in a browser and in the editor.</summary>
+        private UiButton quitButton;
 
         // How to play
         private RectTransform howToCard;
@@ -268,20 +270,36 @@ namespace EasterGame
                 float half = (width - 16f) * 0.5f;
                 UiKit.SetFixed(playButton.Rect, bottomCenter, bottomCenter, new Vector2(0f, 196f), new Vector2(width, 104f));
                 UiKit.SetFixed(howToButton.Rect, bottomCenter, bottomCenter, new Vector2(0f, 108f), new Vector2(width, 76f));
-                UiKit.SetFixed(soundMain.Rect, bottomCenter, bottomCenter, new Vector2(-(half * 0.5f + 8f), 24f), new Vector2(half, 72f));
-                UiKit.SetFixed(musicMain.Rect, bottomCenter, bottomCenter, new Vector2(half * 0.5f + 8f, 24f), new Vector2(half, 72f));
+                if (quitButton == null)
+                {
+                    UiKit.SetFixed(soundMain.Rect, bottomCenter, bottomCenter, new Vector2(-(half * 0.5f + 8f), 24f), new Vector2(half, 72f));
+                    UiKit.SetFixed(musicMain.Rect, bottomCenter, bottomCenter, new Vector2(half * 0.5f + 8f, 24f), new Vector2(half, 72f));
+                }
+                else
+                {
+                    // QUIT shares the last row.
+                    float third = (width - 32f) / 3f;
+                    UiKit.SetFixed(soundMain.Rect, bottomCenter, bottomCenter, new Vector2(-(third + 16f), 24f), new Vector2(third, 72f));
+                    UiKit.SetFixed(musicMain.Rect, bottomCenter, bottomCenter, new Vector2(0f, 24f), new Vector2(third, 72f));
+                    UiKit.SetFixed(quitButton.Rect, bottomCenter, bottomCenter, new Vector2(third + 16f, 24f), new Vector2(third, 72f));
+                }
             }
             else
             {
                 float playWidth = Mathf.Min(400f, canvasWidth * 0.5f);
                 UiKit.SetFixed(playButton.Rect, bottomCenter, bottomCenter, new Vector2(0f, 108f), new Vector2(playWidth, 96f));
 
-                // One row of three small buttons under PLAY.
-                float totalWidth = 260f + 216f + 216f + 32f;
+                // One row of small buttons under PLAY: three, or four with QUIT.
+                const float quitWidth = 150f;
+                float totalWidth = 260f + 216f + 216f + 32f + (quitButton != null ? quitWidth + 16f : 0f);
                 float left = -totalWidth * 0.5f;
                 UiKit.SetFixed(howToButton.Rect, bottomCenter, bottomCenter, new Vector2(left + 130f, 24f), new Vector2(260f, 62f));
                 UiKit.SetFixed(soundMain.Rect, bottomCenter, bottomCenter, new Vector2(left + 260f + 16f + 108f, 24f), new Vector2(216f, 62f));
                 UiKit.SetFixed(musicMain.Rect, bottomCenter, bottomCenter, new Vector2(left + 260f + 16f + 216f + 16f + 108f, 24f), new Vector2(216f, 62f));
+                if (quitButton != null)
+                {
+                    UiKit.SetFixed(quitButton.Rect, bottomCenter, bottomCenter, new Vector2(left + 260f + 16f + 216f + 16f + 216f + 16f + quitWidth * 0.5f, 24f), new Vector2(quitWidth, 62f));
+                }
             }
         }
 
@@ -384,6 +402,13 @@ namespace EasterGame
             howToButton = UiKit.AddTextButton(rt, "HowToPlay", "HOW TO PLAY", UiKit.SizeMedium, ButtonStyle.Secondary, OnHowTo);
             soundMain = UiKit.AddTextButton(rt, "Sound", "SOUND: ON", UiKit.SizeMedium, ButtonStyle.Secondary, OnSound);
             musicMain = UiKit.AddTextButton(rt, "Music", "MUSIC: ON", UiKit.SizeMedium, ButtonStyle.Secondary, OnMusic);
+
+            // A program on a desktop needs a way out. A web page and the editor do not.
+            RuntimePlatform platform = Application.platform;
+            if (platform == RuntimePlatform.WindowsPlayer || platform == RuntimePlatform.OSXPlayer || platform == RuntimePlatform.LinuxPlayer)
+            {
+                quitButton = UiKit.AddTextButton(rt, "Quit", "QUIT", UiKit.SizeMedium, ButtonStyle.Secondary, OnQuit);
+            }
         }
 
         private void BuildHowTo()
@@ -404,7 +429,7 @@ namespace EasterGame
             UiKit.AddText(howTitleRect, "HOW TO PLAY", UiKit.SizeXL, Palette.UiAccent, TextAnchor.MiddleCenter, true);
 
             headerARect = Place(howToCard, "HeaderMouse");
-            UiKit.AddText(headerARect, "MOUSE AND KEYBOARD", UiKit.SizeMedium, Palette.UiText, TextAnchor.MiddleLeft, false);
+            UiKit.AddText(headerARect, "KEYBOARD", UiKit.SizeMedium, Palette.UiText, TextAnchor.MiddleLeft, false);
             keysARect = Place(howToCard, "KeysMouse");
             keysAText = UiKit.AddText(keysARect, MouseKeys, UiKit.SizeMedium, Palette.UiAccent, TextAnchor.UpperLeft, false);
             descARect = Place(howToCard, "DescMouse");
@@ -426,7 +451,9 @@ namespace EasterGame
 
             tipRect = Place(howToCard, "Tip");
             float cooldown = EggPresets.Player().AbilityCooldown;
+            int guardPercent = Mathf.RoundToInt((1f - Mathf.Clamp01(new ArenaConfig().PlayerGuardTaken)) * 100f);
             string tip = "Crush every egg to clear the wave, then pick an upgrade. Do not let your shell break!\n"
+                + "GUARD: the blue arc shows where your egg looks. An egg that hits you there does " + guardPercent + "% less damage.\n"
                 + "CARROT SMASH: a giant carrot sweeps one full circle around your egg and crushes the eggs in reach. "
                 + "Nothing can hurt you while it swings. It recharges in about " + Mathf.RoundToInt(cooldown) + " seconds.";
             UiKit.AddText(tipRect, tip, UiKit.SizeSmall, Palette.UiText, TextAnchor.UpperCenter, false);
@@ -528,6 +555,11 @@ namespace EasterGame
         private void OnMusic()
         {
             Raise(MusicClicked);
+        }
+
+        private static void OnQuit()
+        {
+            Application.Quit();
         }
 
         private static void Raise(Action handler)

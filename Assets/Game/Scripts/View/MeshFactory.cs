@@ -343,6 +343,45 @@ namespace EasterGame
         }
 
         /// <summary>
+        /// A flat piece of a ring facing up, centered on +Z (the forward direction of whatever carries it) and
+        /// arcDeg wide. UV x is 0 at the inner edge and 1 at the outer edge, UV y runs from 0 at one end of
+        /// the arc to 1 at the other.
+        /// </summary>
+        public static Mesh Arc(float outer, float inner, float arcDeg, int segments)
+        {
+            segments = Mathf.Max(2, segments);
+            List<Vector3> v = new List<Vector3>((segments + 1) * 2);
+            List<Vector3> n = new List<Vector3>((segments + 1) * 2);
+            List<Vector2> uv = new List<Vector2>((segments + 1) * 2);
+            List<int> t = new List<int>(segments * 6);
+
+            float half = Mathf.Clamp(arcDeg, 1f, 360f) * 0.5f * Mathf.Deg2Rad;
+            for (int i = 0; i <= segments; i++)
+            {
+                float along = (float)i / segments;
+                float a = Mathf.Lerp(-half, half, along);
+                float s = Mathf.Sin(a);
+                float c = Mathf.Cos(a);
+                v.Add(new Vector3(s * outer, 0f, c * outer));
+                v.Add(new Vector3(s * inner, 0f, c * inner));
+                n.Add(Vector3.up);
+                n.Add(Vector3.up);
+                uv.Add(new Vector2(1f, along));
+                uv.Add(new Vector2(0f, along));
+            }
+
+            for (int i = 0; i < segments; i++)
+            {
+                int a0 = i * 2;
+                int a1 = (i + 1) * 2;
+                AddTri(t, v, a0, a1, a0 + 1, Vector3.up);
+                AddTri(t, v, a0 + 1, a1, a1 + 1, Vector3.up);
+            }
+
+            return Build("Arc", v, n, uv, t, false, false);
+        }
+
+        /// <summary>
         /// Flat bands facing up whose vertices the owner moves every frame (bands arcs, each with segments quads).
         /// UV: U is 1 at the head (the first column) and 0 at the tail, V is 0 on one edge and 1 on the other.
         /// The mesh stays readable and keeps one huge bound, so it is never culled while it moves.

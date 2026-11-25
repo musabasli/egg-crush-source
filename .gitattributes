@@ -172,3 +172,7 @@ LightingData.asset     binary
 
 # README screenshots stay in plain git (not LFS) so GitHub shows them on the repository page
 Docs/screenshots/*.jpg  -filter -diff -merge -text
+
+# Scripts that Windows runs keep Windows line endings
+*.bat  text eol=crlf
+*.ps1  text eol=crlf

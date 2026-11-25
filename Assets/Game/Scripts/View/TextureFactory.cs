@@ -605,6 +605,36 @@ namespace EasterGame
             return p.ToTexture("Lane", true, TextureWrapMode.Clamp, FilterMode.Bilinear);
         }
 
+        /// <summary>
+        /// The front guard arc: U runs across the band from its inner to its outer edge, V along it. A solid
+        /// band in the guard color with a dark outline on both edges and a light stripe inside, so it reads
+        /// on the pale floor. Both ends fade to nothing.
+        /// </summary>
+        public static Texture2D GuardArc()
+        {
+            const int w = 64;
+            const int h = 128;
+            Color dark = Palette.Mix(Palette.Guard, Palette.UiTextDark, 0.55f);
+            Painter p = new Painter(w, h, Palette.WithAlpha(dark, 0f), false);
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    float u = (x + 0.5f) / w;
+                    float v = (y + 0.5f) / h;
+                    float ends = ViewEase.Smooth(0f, 0.1f, v) * ViewEase.Smooth(0f, 0.1f, 1f - v);
+                    float edge = ViewEase.Smooth(0f, 0.08f, u) * (1f - ViewEase.Smooth(0.92f, 1f, u));
+                    float fill = ViewEase.Smooth(0.16f, 0.26f, u) * (1f - ViewEase.Smooth(0.74f, 0.84f, u));
+                    float stripe = ViewEase.Smooth(0.5f, 0.56f, u) * (1f - ViewEase.Smooth(0.64f, 0.7f, u));
+                    Color c = Palette.Mix(dark, Palette.Guard, fill);
+                    c = Palette.Mix(c, Palette.ImpactWhite, stripe * 0.7f);
+                    p.Px[y * w + x] = Palette.WithAlpha(c, edge * ends);
+                }
+            }
+
+            return p.ToTexture("GuardArc", true, TextureWrapMode.Clamp, FilterMode.Bilinear);
+        }
+
         // ---- Spin and ability effects ----
 
         /// <summary>The pastel rainbow at 0..1: pink, yellow, mint, blue, lilac.</summary>

@@ -37,6 +37,12 @@ namespace EasterGame
         public Vector2 Velocity;
         /// <summary>Unit vector: the last meaningful direction of travel or steering. Never zero.</summary>
         public Vector2 Facing = new Vector2(0f, 1f);
+        /// <summary>
+        /// Unit vector: where the egg is looking. It follows the steering (EggControl.Steer), and a dash turns
+        /// it to the dash direction. With no steering it keeps its last direction, so drifting and knockback
+        /// never turn it. Never zero. The player's front guard is centered on it (ArenaConfig.PlayerGuardArc).
+        /// </summary>
+        public Vector2 Look = new Vector2(0f, 1f);
         /// <summary>Current shell (hit points). Zero means crushed.</summary>
         public float Shell;
         /// <summary>Seconds until the next dash is allowed.</summary>

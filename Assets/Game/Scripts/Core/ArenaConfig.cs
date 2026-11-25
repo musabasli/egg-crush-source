@@ -62,6 +62,21 @@ namespace EasterGame
         /// <summary>A freshly spawned egg collides but neither deals nor takes damage for this long.</summary>
         public float SpawnGrace = 0.5f;
 
+        // ---- Front guard: the player's egg takes less from an egg that hits it where it is looking ----
+        //
+        // Rules the sim follows:
+        // - Only eggs of Team.Player guard, and only against impact damage from another egg (not wall slams,
+        //   shockwaves, the hammer or IArenaSim.Damage).
+        // - A hit is on the front when the other egg lies inside the arc: the angle between the victim's
+        //   Egg.Look and the direction from the victim to the other egg is at most PlayerGuardArc / 2.
+        // - The damage of a front hit is multiplied by PlayerGuardTaken before it is applied, so the knockback
+        //   and the stun that follow from the damage shrink with it. HitEvent.GuardedA or GuardedB reports it.
+
+        /// <summary>Full width of the guarded arc in degrees, centered on Egg.Look. Zero or less switches the guard off.</summary>
+        public float PlayerGuardArc = 120f;
+        /// <summary>Multiplier on the impact damage the player takes from a hit on the front (0.5 = half, 1 or more = no guard).</summary>
+        public float PlayerGuardTaken = 0.5f;
+
         // ---- Wall slam ----
 
         /// <summary>Hitting the rim faster than this costs shell.</summary>

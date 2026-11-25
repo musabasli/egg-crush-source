@@ -337,10 +337,11 @@ namespace EasterGame.Tests
                     Egg egg = sim.Eggs[i];
                     if (!Finite(egg.Position.x) || !Finite(egg.Position.y) || !Finite(egg.Velocity.x) || !Finite(egg.Velocity.y)
                         || !Finite(egg.Shell) || !Finite(egg.Facing.x) || !Finite(egg.Facing.y) || !(egg.Facing.sqrMagnitude > 0.5f)
+                        || !Finite(egg.Look.x) || !Finite(egg.Look.y) || !(Mathf.Abs(egg.Look.sqrMagnitude - 1f) < 1e-3f)
                         || !Finite(egg.AbilityAngle))
                     {
                         Assert.Fail("Egg " + egg.Id + " has a broken number after step " + step + ": p " + egg.Position + " v " + egg.Velocity
-                            + " shell " + egg.Shell + " facing " + egg.Facing + " angle " + egg.AbilityAngle);
+                            + " shell " + egg.Shell + " facing " + egg.Facing + " look " + egg.Look + " angle " + egg.AbilityAngle);
                     }
                 }
             }

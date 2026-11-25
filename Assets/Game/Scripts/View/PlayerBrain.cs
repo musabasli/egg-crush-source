@@ -5,40 +5,32 @@ using UnityEngine.InputSystem.Controls;
 namespace EasterGame
 {
     /// <summary>
-    /// The player's input as an egg brain. A mouse cursor or a held finger is chased (the egg eases
-    /// off as it arrives), WASD and the arrow keys steer directly. Left click, a tap, a second finger,
-    /// Space or the HUD's dash button dashes. E, the right mouse button or the HUD's ability button swings
-    /// the carrot hammer. A touch or click that starts on a HUD control never steers or dashes.
-    /// Device state is latched in Update, which runs before the game runner, and the sim reads it in
-    /// Think (zero, one or several times per frame).
+    /// The player's input as an egg brain. W, A, S and D steer (the arrow keys do the same). The mouse pointer
+    /// never steers: only its buttons count. On a touch screen the first finger that lands outside the HUD
+    /// becomes a floating stick, and the egg steers along the line from where that finger landed to where it
+    /// is now. Space, the left mouse button, the HUD's dash button, a quick tap or a tap with another finger
+    /// dashes along the steering, or where the egg looks when nothing steers. E, the right mouse button or the
+    /// HUD's ability button swings the carrot hammer. A touch or click that starts on a HUD control never
+    /// steers or dashes. Device state is latched in Update, which runs before the game runner, and the sim
+    /// reads it in Think (zero, one or several times per frame).
     /// </summary>
     [DefaultExecutionOrder(-100)]
     [DisallowMultipleComponent]
     public sealed class PlayerBrain : MonoBehaviour, IEggBrain
     {
-        private const int MaxHudTouches = 16;
-
         private CameraRig rig;
         private Vector2 keyDir;
-        private bool pointerOn;
-        private bool havePointer;
-        private Vector2 pointerArena;
-        private bool mouseKnown;
-        private Vector2 lastMouse;
-        private bool mouseHudPress;
-        private bool touchHeld;
-        private bool touchHudPress;
+        private Vector2 stickSteer;
+        private int stickId;
+        private Vector2 stickOrigin;
+        private Vector2 stickDownPos;
+        private float stickDownTime;
+        private float stickTravel;
         private float lastTouchTime = -100f;
-        private float touchDownTime;
-        private Vector2 touchDownPos;
         private bool dashPending;
-        private bool dashHasTarget;
-        private Vector2 dashTarget;
         private float dashPendingTime;
         private bool abilityPending;
         private float abilityPendingTime;
-        private readonly int[] hudTouches = new int[MaxHudTouches];
-        private int hudTouchCount;
 
         public void Init(CameraRig cameraRig)
         {
@@ -54,10 +46,10 @@ namespace EasterGame
 
             // Presses are ignored while the game is not running, and just after it starts running,
             // so the click that closed a menu or picked an upgrade is not also a dash or a swing.
-            bool accepting = GameClock.SimRunning && GameClock.RunningFor >= ViewTuning.InputStartDelay;
-            havePointer = false;
+            bool running = GameClock.SimRunning;
+            bool accepting = running && GameClock.RunningFor >= ViewTuning.InputStartDelay;
             ReadKeyboard(accepting);
-            ReadTouch(accepting);
+            ReadTouch(running, accepting);
             ReadMouse(accepting);
             ReadHud(accepting);
 
@@ -77,54 +69,23 @@ namespace EasterGame
         {
             dashPending = false;
             abilityPending = false;
-            havePointer = false;
             keyDir = Vector2.zero;
-            hudTouchCount = 0;
-            mouseHudPress = false;
-            touchHudPress = false;
+            DropStick();
         }
 
         public EggControl Think(IArenaSim sim, Egg self, float dt)
         {
             EggControl control = default(EggControl);
-            bool keys = keyDir.sqrMagnitude > 0.0001f;
-
-            if (keys)
-            {
-                control.Steer = keyDir;
-            }
-            else if (havePointer)
-            {
-                Vector2 target = pointerArena;
-                float limit = sim.Config.ArenaRadius;
-                if (target.sqrMagnitude > limit * limit)
-                {
-                    target = target.normalized * limit;
-                }
-
-                control.Steer = SimMath.Seek(self, target, ViewTuning.PointerSlowRadius);
-            }
+            Vector2 steer = keyDir.sqrMagnitude > 0.0001f ? keyDir : stickSteer;
+            control.Steer = steer;
 
             if (dashPending)
             {
                 dashPending = false;
                 control.Dash = true;
-                Vector2 dir = Vector2.zero;
-                if (dashHasTarget)
-                {
-                    dir = dashTarget - self.Position;
-                }
-                else if (keys)
-                {
-                    dir = keyDir;
-                }
-                else if (havePointer)
-                {
-                    dir = pointerArena - self.Position;
-                }
 
-                // A zero direction is fine: the sim then falls back to the steering, then the facing.
-                control.DashDir = dir;
+                // With nothing held, the dash goes where the egg looks (the side its guard arc is on).
+                control.DashDir = steer.sqrMagnitude > 0.0001f ? steer : self.Look;
             }
 
             if (abilityPending)
@@ -174,15 +135,9 @@ namespace EasterGame
                 keyDir.Normalize();
             }
 
-            if (keyDir.sqrMagnitude > 0f)
-            {
-                // The keys take over until the mouse moves again, so a parked cursor does not pull the egg.
-                pointerOn = false;
-            }
-
             if (accepting && keyboard.spaceKey.wasPressedThisFrame)
             {
-                LatchDash(false, Vector2.zero);
+                LatchDash();
             }
 
             if (accepting && keyboard.eKey.wasPressedThisFrame)
@@ -191,191 +146,160 @@ namespace EasterGame
             }
         }
 
+        /// <summary>Only the buttons: the pointer is hidden while a wave is on and steers nothing.</summary>
         private void ReadMouse(bool accepting)
         {
             Mouse mouse = Mouse.current;
-            if (mouse == null)
+            if (mouse == null || !accepting)
             {
                 return;
             }
 
-            Vector2 pos = mouse.position.ReadValue();
             if (Time.unscaledTime - lastTouchTime < ViewTuning.TouchPriorityWindow)
             {
                 // A touch screen just reported input. Some browsers also fake mouse events after a tap,
-                // so ignore the mouse for a moment instead of chasing the last tap.
-                mouseKnown = true;
-                lastMouse = pos;
-
-                // After a touch the mouse needs fresh movement before it steers again.
-                pointerOn = false;
-                mouseHudPress = false;
+                // so the mouse is ignored for a moment instead of dashing a second time.
                 return;
             }
 
-            if (!mouseKnown)
+            bool left = mouse.leftButton.wasPressedThisFrame;
+            bool right = mouse.rightButton.wasPressedThisFrame;
+            if (!left && !right)
             {
-                // The first reading can be a stale (0,0). Wait for real movement before chasing it.
-                mouseKnown = true;
-                lastMouse = pos;
-            }
-            else
-            {
-                float threshold = ViewTuning.MouseMoveThresholdPx;
-                if ((pos - lastMouse).sqrMagnitude > threshold * threshold)
-                {
-                    pointerOn = true;
-                    lastMouse = pos;
-                }
+                return;
             }
 
+            // A click outside the picture or on a HUD control is not for the egg.
+            Vector2 pos = mouse.position.ReadValue();
             bool inside = pos.x >= 0f && pos.y >= 0f && pos.x <= rig.Camera.pixelWidth && pos.y <= rig.Camera.pixelHeight;
-            if (!inside)
+            if (!inside || HudInput.Over(pos))
             {
                 return;
             }
 
-            // A click that starts on a HUD control belongs to that control, and so does the drag that follows it.
-            bool overHud = HudInput.Over(pos);
-            if (mouse.leftButton.wasPressedThisFrame)
+            if (left)
             {
-                mouseHudPress = overHud;
-            }
-            else if (!mouse.leftButton.isPressed)
-            {
-                mouseHudPress = false;
+                LatchDash();
             }
 
-            if (overHud || mouseHudPress)
-            {
-                return;
-            }
-
-            Vector2 arena;
-            bool ok = rig.ScreenToArena(pos, out arena);
-            if (accepting && mouse.leftButton.wasPressedThisFrame)
-            {
-                pointerOn = true;
-                LatchDash(ok, arena);
-            }
-
-            if (accepting && mouse.rightButton.wasPressedThisFrame)
+            if (right)
             {
                 LatchAbility();
             }
-
-            if (pointerOn && ok)
-            {
-                havePointer = true;
-                pointerArena = arena;
-            }
         }
 
-        private void ReadTouch(bool accepting)
+        /// <summary>
+        /// The floating stick. A finger becomes the stick only at the moment it lands, while the game runs and
+        /// away from the HUD controls, so the finger that pressed a menu button or DASH never steers.
+        /// </summary>
+        private void ReadTouch(bool running, bool accepting)
         {
+            stickSteer = Vector2.zero;
             Touchscreen screen = Touchscreen.current;
             if (screen == null)
             {
+                DropStick();
                 return;
             }
 
+            float now = Time.unscaledTime;
+            float radius = StickRadius();
             int touches = screen.touches.Count;
-
-            // Fingers that landed on a HUD control belong to it until they lift.
-            for (int i = hudTouchCount - 1; i >= 0; i--)
-            {
-                if (!IsTouchDown(screen, hudTouches[i]))
-                {
-                    hudTouches[i] = hudTouches[hudTouchCount - 1];
-                    hudTouchCount--;
-                }
-            }
-
-            for (int i = 0; i < touches; i++)
-            {
-                TouchControl landed = screen.touches[i];
-                if (landed.press.wasPressedThisFrame && HudInput.Over(landed.position.ReadValue()))
-                {
-                    AddHudTouch(landed.touchId.ReadValue());
-                }
-            }
-
-            TouchControl primary = screen.primaryTouch;
-            Vector2 pos = primary.position.ReadValue();
-            Vector2 arena;
-            bool ok = rig.ScreenToArena(pos, out arena);
-
-            if (primary.press.isPressed || primary.press.wasPressedThisFrame || primary.press.wasReleasedThisFrame)
-            {
-                lastTouchTime = Time.unscaledTime;
-            }
-
-            if (primary.press.wasPressedThisFrame)
-            {
-                touchHeld = true;
-                touchDownTime = Time.unscaledTime;
-                touchDownPos = pos;
-                touchHudPress = HudInput.Over(pos);
-            }
-
-            if (primary.press.wasReleasedThisFrame && touchHeld)
-            {
-                touchHeld = false;
-                bool quick = Time.unscaledTime - touchDownTime <= ViewTuning.TapMaxSeconds;
-                bool still = (pos - touchDownPos).magnitude <= ViewTuning.TapMaxPixels;
-                if (accepting && quick && still && !touchHudPress)
-                {
-                    LatchDash(ok, arena);
-                }
-
-                touchHudPress = false;
-            }
-
-            // Steer toward a finger that is really down. primaryTouch is not used for this: when its finger
-            // lifts while another is still down, it stays pressed at the lifted finger's last position.
-            // The primary finger wins while it is down, so a second finger's dash tap does not pull the egg.
-            // Fingers on a HUD control do not steer.
-            int primaryId = primary.touchId.ReadValue();
-            int active = 0;
-            TouchControl steering = null;
             for (int i = 0; i < touches; i++)
             {
                 TouchControl touch = screen.touches[i];
+                bool landed = touch.press.wasPressedThisFrame;
+                if (landed || touch.isInProgress)
+                {
+                    lastTouchTime = now;
+                }
+
+                if (!landed || !running)
+                {
+                    continue;
+                }
+
                 int id = touch.touchId.ReadValue();
-                if (touch.isInProgress && !IsHudTouch(id))
+                Vector2 pos = touch.position.ReadValue();
+                if (id == 0 || HudInput.Over(pos))
                 {
-                    active++;
-                    if (steering == null || id == primaryId)
-                    {
-                        steering = touch;
-                    }
+                    continue;
+                }
+
+                if (stickId == 0)
+                {
+                    stickId = id;
+                    stickOrigin = pos;
+                    stickDownPos = pos;
+                    stickDownTime = now;
+                    stickTravel = 0f;
+                }
+                else if (id != stickId && accepting)
+                {
+                    // Another finger tapped while one steers: dash.
+                    LatchDash();
                 }
             }
 
-            Vector2 steerPoint;
-            if (steering != null && rig.ScreenToArena(steering.position.ReadValue(), out steerPoint))
+            if (stickId == 0)
             {
-                havePointer = true;
-                pointerArena = steerPoint;
+                PublishStick(false, Vector2.zero, radius);
+                return;
             }
 
-            // A second finger dashes toward where it landed.
-            if (accepting && active >= 2)
+            TouchControl finger = FindTouch(screen, stickId);
+            if (finger == null)
             {
-                for (int i = 0; i < touches; i++)
+                // The finger lifted. A short touch that hardly moved was a tap: dash.
+                bool quick = now - stickDownTime <= ViewTuning.TapMaxSeconds;
+                bool still = stickTravel <= radius * ViewTuning.TapMaxTravel;
+                if (accepting && quick && still)
                 {
-                    TouchControl other = screen.touches[i];
-                    int id = other.touchId.ReadValue();
-                    if (other.press.wasPressedThisFrame && id != primaryId && !IsHudTouch(id))
-                    {
-                        Vector2 spot;
-                        if (rig.ScreenToArena(other.position.ReadValue(), out spot))
-                        {
-                            LatchDash(true, spot);
-                        }
-                    }
+                    LatchDash();
                 }
+
+                DropStick();
+                return;
             }
+
+            Vector2 at = finger.position.ReadValue();
+            stickTravel = Mathf.Max(stickTravel, (at - stickDownPos).magnitude);
+            Vector2 offset = at - stickOrigin;
+            float distance = offset.magnitude;
+            if (distance > radius && distance > 0f)
+            {
+                // The anchor is dragged along behind the finger, so turning back takes effect at once.
+                stickOrigin = at - offset * (radius / distance);
+                offset = at - stickOrigin;
+                distance = radius;
+            }
+
+            stickSteer = StickSteer(offset, radius, ViewTuning.StickDeadZone);
+            PublishStick(running, offset, radius);
+        }
+
+        /// <summary>
+        /// Steering for a stick offset: nothing inside the dead zone, then the throttle grows evenly up to
+        /// full at the stick's reach. Screen right is arena +x and screen up is arena +y, as for the keys.
+        /// </summary>
+        public static Vector2 StickSteer(Vector2 offset, float radius, float deadZone)
+        {
+            float distance = offset.magnitude;
+            float dead = Mathf.Max(0f, radius * Mathf.Clamp01(deadZone));
+            if (!(radius > 0f) || !(distance > dead))
+            {
+                return Vector2.zero;
+            }
+
+            float throttle = Mathf.Clamp01((distance - dead) / Mathf.Max(0.0001f, radius - dead));
+            return offset * (throttle / distance);
+        }
+
+        /// <summary>The stick's reach in pixels for this screen.</summary>
+        public static float StickRadius()
+        {
+            float shorter = Mathf.Min(Screen.width, Screen.height);
+            return Mathf.Clamp(shorter * ViewTuning.StickRadiusShare, ViewTuning.StickRadiusMinPx, ViewTuning.StickRadiusMaxPx);
         }
 
         /// <summary>
@@ -396,7 +320,7 @@ namespace EasterGame
 
             if (dash)
             {
-                LatchDash(false, Vector2.zero);
+                LatchDash();
             }
 
             if (ability)
@@ -405,11 +329,9 @@ namespace EasterGame
             }
         }
 
-        private void LatchDash(bool hasTarget, Vector2 target)
+        private void LatchDash()
         {
             dashPending = true;
-            dashHasTarget = hasTarget;
-            dashTarget = target;
             dashPendingTime = Time.unscaledTime;
         }
 
@@ -419,40 +341,35 @@ namespace EasterGame
             abilityPendingTime = Time.unscaledTime;
         }
 
-        private bool IsHudTouch(int id)
+        private void DropStick()
         {
-            for (int i = 0; i < hudTouchCount; i++)
-            {
-                if (hudTouches[i] == id)
-                {
-                    return true;
-                }
-            }
-
-            return false;
+            stickId = 0;
+            stickSteer = Vector2.zero;
+            PublishStick(false, Vector2.zero, 0f);
         }
 
-        private void AddHudTouch(int id)
+        /// <summary>Tell the HUD where to draw the stick.</summary>
+        private void PublishStick(bool active, Vector2 offset, float radius)
         {
-            if (id != 0 && !IsHudTouch(id) && hudTouchCount < MaxHudTouches)
-            {
-                hudTouches[hudTouchCount] = id;
-                hudTouchCount++;
-            }
+            HudInput.StickActive = active;
+            HudInput.StickOrigin = stickOrigin;
+            HudInput.StickOffset = offset;
+            HudInput.StickRadius = radius;
         }
 
-        private static bool IsTouchDown(Touchscreen screen, int id)
+        /// <summary>The touch with this id if its finger is still down, else null.</summary>
+        private static TouchControl FindTouch(Touchscreen screen, int id)
         {
             for (int i = 0; i < screen.touches.Count; i++)
             {
                 TouchControl touch = screen.touches[i];
                 if (touch.isInProgress && touch.touchId.ReadValue() == id)
                 {
-                    return true;
+                    return touch;
                 }
             }
 
-            return false;
+            return null;
         }
     }
 }

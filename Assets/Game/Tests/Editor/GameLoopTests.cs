@@ -1392,13 +1392,56 @@ namespace EasterGame.Tests
         {
             GameObject host = NewHost();
             GameHud hud = NewHud(host);
-            Assert.IsTrue(HasTextContaining(host, "MOUSE AND KEYBOARD"));
+            Assert.IsTrue(HasText(host, "KEYBOARD"));
             Assert.IsTrue(HasText(host, "TOUCH"));
-            Assert.IsTrue(HasTextContaining(host, "left click or Space"));
+            Assert.IsTrue(HasTextContaining(host, "W A S D"));
+            Assert.IsTrue(HasTextContaining(host, "Space or left click"));
             Assert.IsTrue(HasTextContaining(host, "E or right click"));
-            Assert.IsTrue(HasTextContaining(host, "drag a finger"));
+            Assert.IsTrue(HasTextContaining(host, "drag anywhere"));
             Assert.IsTrue(HasTextContaining(host, "SMASH button"));
             Assert.IsTrue(HasTextContaining(host, "CARROT SMASH"));
+        }
+
+        [Test]
+        public void Hud_HowToPlayNoLongerOffersTheMouseForSteering()
+        {
+            GameObject host = NewHost();
+            GameHud hud = NewHud(host);
+            Assert.IsFalse(HasTextContaining(host, "mouse or WASD"));
+            Assert.IsFalse(HasTextContaining(host, "MOUSE AND KEYBOARD"));
+        }
+
+        [Test]
+        public void Hud_HowToPlayExplainsTheGuardWithTheNumberFromTheRules()
+        {
+            GameObject host = NewHost();
+            GameHud hud = NewHud(host);
+            int percent = Mathf.RoundToInt((1f - Mathf.Clamp01(new ArenaConfig().PlayerGuardTaken)) * 100f);
+            Assert.IsTrue(HasTextContaining(host, "GUARD"));
+            Assert.IsTrue(HasTextContaining(host, percent + "% less damage"));
+        }
+
+        [Test]
+        public void StickSteer_IsNothingInTheDeadZone_ThenGrowsToFullAtTheReach()
+        {
+            const float radius = 100f;
+            const float dead = 0.2f;
+            Assert.AreEqual(0f, EasterGame.PlayerBrain.StickSteer(new Vector2(15f, 0f), radius, dead).magnitude, 1e-5f, "inside the dead zone");
+            Assert.AreEqual(0f, EasterGame.PlayerBrain.StickSteer(Vector2.zero, radius, dead).magnitude, 1e-5f, "no offset");
+
+            Vector2 half = EasterGame.PlayerBrain.StickSteer(new Vector2(0f, 60f), radius, dead);
+            Assert.AreEqual(0f, half.x, 1e-5f);
+            Assert.AreEqual(0.5f, half.y, 1e-4f, "halfway between the dead zone and the reach");
+
+            Vector2 full = EasterGame.PlayerBrain.StickSteer(new Vector2(-100f, 0f), radius, dead);
+            Assert.AreEqual(-1f, full.x, 1e-4f, "full throttle at the reach, screen left is arena -x");
+
+            Vector2 beyond = EasterGame.PlayerBrain.StickSteer(new Vector2(300f, 400f), radius, dead);
+            Assert.AreEqual(1f, beyond.magnitude, 1e-4f, "never more than full throttle");
+            Assert.AreEqual(0.6f, beyond.x, 1e-4f);
+            Assert.AreEqual(0.8f, beyond.y, 1e-4f);
+
+            Assert.AreEqual(0f, EasterGame.PlayerBrain.StickSteer(new Vector2(50f, 0f), 0f, dead).magnitude, 1e-5f, "a stick with no reach steers nothing");
         }
 
         [Test]
